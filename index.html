@@ -569,7 +569,7 @@ function normalizar(d){
   if (!d) return d;
   d.saldos = d.saldos || {}; d.salarios = d.salarios || {};
   d.despesas = d.despesas || []; d.reservas = d.reservas || [];
-  d.cartoes = d.cartoes || {}; d.cartaoPago = d.cartaoPago || {}; d.faturaValor = d.faturaValor || {}; d.recebTerc = d.recebTerc || {}; d.entradas = d.entradas || [];
+  d.cartoes = d.cartoes || {}; d.cartaoPago = d.cartaoPago || {}; d.faturaValor = d.faturaValor || {}; d.recebTerc = d.recebTerc || {}; d.entradas = d.entradas || []; d.ajFat = d.ajFat || {};
   d.carro = d.carro || { itens: [] }; d.carro.itens = d.carro.itens || [];
   d.carro.itens.forEach(x => { if (!x.id) x.id = uid(); });
   d.despesas.forEach(x => { if (!x.id) x.id = uid(); });
@@ -803,8 +803,14 @@ function carroTotais(d){
 const guardadoTotal = () => plano.guardado.pessoas.reduce((s,p)=>s+saldoPessoa(p),0);
 function saldoPessoa(p){ return (p.movs||[]).reduce((s,m)=>s+(m.tipo==='out' ? -1 : 1)*(Number(m.valor)||0),0); }
 const somaObj = o => Object.values(o||{}).reduce((s,v)=>s+(Number(v)||0),0);
-function totalCartao(n, d){ d = d || dados; return (d.cartoes[n]||[]).reduce((s,i)=>s+(Number(i.valor)||0),0); }
-function totalCartaoMeu(n, d){ d = d || dados; return (d.cartoes[n]||[]).filter(i=>!ehTerc(i)).reduce((s,i)=>s+(Number(i.valor)||0),0); }
+// Adiantamentos (já paguei parte da fatura) e descontos (o banco abateu) — por cartão, no mês da fatura
+function ajFatLista(n, d){ d = d || dados; return ((d.ajFat||{})[n]||[]); }
+function descFat(n, d){ return ajFatLista(n, d).filter(a => a.tipo === 'desc').reduce((s,a)=>s+(Number(a.valor)||0),0); }
+function adiantFat(n, d){ return ajFatLista(n, d).filter(a => a.tipo === 'adiant').reduce((s,a)=>s+(Number(a.valor)||0),0); }
+function somaCompras(n, d){ d = d || dados; return (d.cartoes[n]||[]).reduce((s,i)=>s+(Number(i.valor)||0),0); }
+// total da fatura = compras − descontos (o desconto diminui o valor da fatura e o seu gasto)
+function totalCartao(n, d){ return Math.max(0, somaCompras(n, d) - descFat(n, d)); }
+function totalCartaoMeu(n, d){ d = d || dados; const meu = (d.cartoes[n]||[]).filter(i=>!ehTerc(i)).reduce((s,i)=>s+(Number(i.valor)||0),0); return Math.max(0, meu - descFat(n, d)); }
 function totalTodosCartoes(){ return Object.keys(dados.cartoes).reduce((s,c)=>s+totalCartao(c),0); }
 // quanto foi para as caixinhas num mês (guardado − retirado)
 function caixinhasNoMes(chave){
@@ -829,7 +835,7 @@ function resumo(d, chave){
 }
 function faltaPagar(){
   const c = dados.despesas.filter(d => !d.pago).reduce((s,d)=>s+(Number(d.valor)||0),0);
-  const f = Object.keys(dados.cartoes).filter(k => !dados.cartaoPago[k]).reduce((s,k)=>s+totalFatura(k),0);
+  const f = Object.keys(dados.cartoes).filter(k => !dados.cartaoPago[k]).reduce((s,k)=>s+faltaFatura(k),0);
   const car = dados.carro.itens.filter(i => !i.pago && i.pagamento !== 'cartao').reduce((s,i)=>s+(Number(i.valor)||0),0);
   return c + f + car;
 }
@@ -1081,6 +1087,9 @@ async function sugerirTeto(){
 // =====================================================================
 // valor da fatura: o que você digitou (do app do banco) ou, se não digitou, a soma do que está lançado
 function totalFatura(c, d){ d = d || dados; const v = (d.faturaValor||{})[c]; return (v !== undefined && v !== null && v !== '') ? Number(v)||0 : totalCartao(c, d); }
+// o que ainda falta pagar da fatura: valor da fatura − o que você já adiantou (o adiantamento não soma no "falta pagar")
+function faltaFatura(c, d){ return Math.max(0, totalFatura(c, d) - adiantFat(c, d)); }
+function faturaQuitada(c, d){ d = d || dados; return !!(d.cartaoPago||{})[c] || (adiantFat(c, d) > 0 && faltaFatura(c, d) === 0); }
 function proximoSalario(){
   let hoje = new Date(); hoje.setHours(0,0,0,0);
   const [ma, mm] = mesAtivo.split('-').map(Number);
@@ -1117,7 +1126,7 @@ function renderSimples(){
   dados.despesas.filter(d => (Number(d.valor)||0) > 0 || d.fixo || d.parcela).forEach(d => itens.push({ tipo:'conta', id: d.id, nome: d.nome, valor: Number(d.valor), dia: Number(d.dia)||0, pago: !!d.pago,
     tag: d.parcela ? `📆 ${esc(d.parcela)}` : d.fixo ? '🔁' : '📌' }));
   Object.keys(dados.cartoes).forEach(c => { const fv = (dados.faturaValor||{})[c], v = totalFatura(c);
-    if (v > 0 || fv !== undefined || (plano.vencCartao[c])) itens.push({ tipo:'fatura', id: c, nome: `Fatura ${c}`, valor: v, dia: Number(plano.vencCartao[c])||0, pago: !!dados.cartaoPago[c], estimado: fv === undefined || fv === null || fv === '', tag:'💳' }); });
+    if (v > 0 || fv !== undefined || (plano.vencCartao[c])) itens.push({ tipo:'fatura', id: c, nome: `Fatura ${c}` + (adiantFat(c) > 0 ? ` (já adiantei ${fmtBRL(adiantFat(c))})` : ''), valor: adiantFat(c) > 0 ? faltaFatura(c) : v, dia: Number(plano.vencCartao[c])||0, pago: faturaQuitada(c), estimado: fv === undefined || fv === null || fv === '', tag:'💳' }); });
   dados.carro.itens.filter(i => i.fixo && i.pagamento !== 'cartao' && (Number(i.valor)||0) > 0).forEach(i => itens.push({ tipo:'carro', id: i.id, nome: i.descricao || tipoInfo(i.tipo)[2], valor: Number(i.valor), dia: 0, pago: !!i.pago, tag:'🚗' }));
   const status = x => { if (x.pago) return ['✓ pago','var(--green)'];
     if (x.tipo === 'fatura' && !x.valor) return ['digite o valor ou marque ☑ se já pagou', '#a8712c'];
@@ -1410,7 +1419,7 @@ function renderLancar(){
     + `<div class="footnote">"Estimado" = soma das parcelas que o app já conhece. Troque pelo valor que aparece no app do banco.</div>`;
 
   // Fim — resultado
-  const r = (() => { const aPagar = dados.despesas.filter(d => !d.pago).reduce((s,d)=>s+(Number(d.valor)||0),0) + cards.filter(c => !dados.cartaoPago[c]).reduce((s,c)=>s+totalFatura(c),0);
+  const r = (() => { const aPagar = dados.despesas.filter(d => !d.pago).reduce((s,d)=>s+(Number(d.valor)||0),0) + cards.filter(c => !dados.cartaoPago[c]).reduce((s,c)=>s+faltaFatura(c),0);
     return { aPagar, livre: saldo - guardadoTotal() - aPagar }; })();
 
   el.innerHTML = `<div class="card lm-topo">
@@ -1752,6 +1761,8 @@ function renderFaturas(){
       <div class="cc-lbl">💸 ${pago ? 'Paga' : 'Você paga'} em <b>${faturaInfo(c, mesAtivo).quando}</b>${faturaInfo(c, mesAtivo).periodo ? `<br>🛍 ${faturaInfo(c, mesAtivo).periodo}` : ''}</div>
       <div class="cc-val">${fmtBRL(tot)}</div>
       ${tot !== meu ? `<div class="muted">seu ${fmtBRL(meu)} · de outros ${fmtBRL(tot-meu)}</div>` : ''}
+      ${descFat(c) > 0 ? `<div class="muted" style="color:var(--green)">🏷 desconto −${fmtBRL(descFat(c))}</div>` : ''}
+      ${adiantFat(c) > 0 ? `<div class="muted">💵 adiantado −${fmtBRL(adiantFat(c))} · <b style="color:var(--text)">falta ${fmtBRL(faltaFatura(c))}</b></div>` : ''}
       ${(dados.cartoes[c]||[]).length ? `<div class="muted" style="font-size:11.5px">✅ ${(dados.cartoes[c]||[]).filter(i => i.ok).length}/${(dados.cartoes[c]||[]).length} conferidas</div>` : ''}
       <div class="cc-prox" data-prox="${escAttr(c)}"></div>
       <details class="mini" onclick="event.stopPropagation()"><summary>⚙ datas do cartão</summary>
@@ -1801,6 +1812,31 @@ function renderFaturas(){
       </div>`; }).join('')
       : itens.length ? '<div class="empty-state">Tudo conferido nesta fatura. ✅</div>' : `<div class="empty-state">Nenhuma compra no ${esc(cartaoAtivo)} na fatura de ${labelMes(mesAtivo)}.<br>Use o ⚡ lá em cima para lançar.</div>`)
     + `</div><div class="footnote">Confira com o app do banco e toque em <b>OK?</b> em cada compra que está certa. Toque no nome para corrigir ou excluir.</div></div>`;
+
+  // 3b) Adiantamentos e descontos da fatura do cartão selecionado
+  if (cartaoAtivo){
+    const aj = ajFatLista(cartaoAtivo).slice().sort((a,b)=>(b.data||'').localeCompare(a.data||'')), bruto = somaCompras(cartaoAtivo), dsc = descFat(cartaoAtivo), adt = adiantFat(cartaoAtivo);
+    const fvD = (dados.faturaValor||{})[cartaoAtivo], digitado = fvD !== undefined && fvD !== null && fvD !== '', tf = totalFatura(cartaoAtivo), falta = faltaFatura(cartaoAtivo);
+    const lin = (t, v, cor, forte) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 0;${forte ? 'border-top:1px solid var(--line);margin-top:2px;font-weight:700' : ''}"><span>${t}</span><span style="${cor ? 'color:' + cor : ''}">${v}</span></div>`;
+    h += `<div class="card"><h3 class="card-title">💵 Adiantamentos e 🏷 descontos · ${esc(cartaoAtivo)}</h3>
+      <div style="font-size:13.5px;max-width:420px">
+        ${digitado ? lin('💳 Valor da fatura (digitado do app do banco)', fmtBRL(tf)) : lin('🛍 Compras lançadas', fmtBRL(bruto)) + (dsc ? lin('🏷 Descontos', '−' + fmtBRL(dsc), 'var(--green)') : '') + lin('💳 Valor da fatura', fmtBRL(tf), null, true)}
+        ${adt ? lin('💵 Já adiantei', '−' + fmtBRL(adt), 'var(--green)') : ''}
+        ${lin(dados.cartaoPago[cartaoAtivo] ? '✓ Fatura marcada como paga' : '👉 Falta pagar', fmtBRL(dados.cartaoPago[cartaoAtivo] ? 0 : falta), dados.cartaoPago[cartaoAtivo] || !falta ? 'var(--green)' : '#a8712c', true)}
+      </div>
+      ${dis ? '' : `<div class="form-grid" style="margin-top:12px">
+        <label>Tipo<select id="ajTipo" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--text);font-size:14px"><option value="adiant">💵 Adiantei (paguei parte antes)</option><option value="desc">🏷 Desconto na fatura</option></select></label>
+        <label>Valor<input class="num" inputmode="decimal" id="ajVal" placeholder="0,00"></label>
+        <label>Observação<input id="ajObs" placeholder="ex.: pix 05/12, estorno…"></label>
+      </div>
+      <div class="row-r" style="margin-top:10px"><button class="btn sm primary" data-act="ajadd">＋ Lançar</button></div>`}
+      ${aj.length ? `<div style="margin-top:12px">` + aj.map(a => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px">
+          <span>${a.tipo === 'desc' ? '🏷' : '💵'}</span><span class="cp-data">${a.data ? fmtData(a.data).slice(0,5) : ''}</span>
+          <span style="flex:1">${a.tipo === 'desc' ? 'Desconto' : 'Adiantamento'}${a.obs ? ` · <span class="muted">${esc(a.obs)}</span>` : ''}</span>
+          <b style="color:var(--green)">−${fmtBRL(a.valor)}</b>
+          ${dis ? '' : `<button class="btn sm danger" data-act="ajdel" data-id="${a.id}" title="Excluir">🗑</button>`}</div>`).join('') + `</div>` : ''}
+      <div class="footnote">💵 <b>Adiantamento</b>: o dinheiro já saiu da conta, então ele não entra no "falta pagar", mas o gasto continua contando. 🏷 <b>Desconto</b>: diminui o valor da fatura e o seu gasto do mês.${digitado ? ' Como você digitou o valor da fatura do app do banco, o desconto não é tirado de novo dele (o banco já desconta). Digite o valor total, antes do adiantamento.' : ''} Lance no mês em que a fatura vence.</div></div>`;
+  }
 
   // 4) Quando a fatura fechar
   h += `<div class="card"><h3 class="card-title">📄 Fatura fechou? Confira com o PDF</h3>
@@ -1905,7 +1941,7 @@ function vencimentos(){
   const hoje = new Date(); hoje.setHours(0,0,0,0);
   const lst = [];
   dados.despesas.filter(d => (Number(d.valor)||0) > 0).forEach(d => lst.push({ tipo:'conta', id:d.id, nome:d.nome, valor:Number(d.valor), dia:Number(d.dia)||null, pago:!!d.pago }));
-  Object.keys(dados.cartoes).filter(c => totalFatura(c) > 0).forEach(c => lst.push({ tipo:'fatura', id:c, nome:'💳 Fatura ' + c, valor: totalFatura(c), dia: Number(plano.vencCartao[c])||null, pago: !!dados.cartaoPago[c] }));
+  Object.keys(dados.cartoes).filter(c => totalFatura(c) > 0).forEach(c => lst.push({ tipo:'fatura', id:c, nome:'💳 Fatura ' + c, valor: faltaFatura(c), dia: Number(plano.vencCartao[c])||null, pago: faturaQuitada(c) }));
   lst.forEach(v => { if (v.dia){ const dt = new Date(ano, mes-1, Math.min(v.dia, ult)); v.diaReal = dt.getDate(); v.dias = Math.round((dt - hoje) / 864e5); } });
   return lst;
 }
@@ -2148,7 +2184,7 @@ ${L.length >= 2 ? sec('📊 Últimos meses', `<div class="leg6">${SERIES_6M.map(
   <table><thead><tr><th>Mês</th><th class="n">Contas</th><th class="n">Cartões</th><th class="n">Carro</th><th class="n">Total</th><th class="n">Sobrou</th></tr></thead><tbody>${L.map(m => `<tr><td>${labelMes(m.ch)}</td><td class="n">${fmtBRL(m.contas)}</td><td class="n">${fmtBRL(m.cartoes)}</td><td class="n">${fmtBRL(m.carro)}</td><td class="n"><b>${fmtBRL(m.gastos)}</b></td><td class="n" style="color:${m.sobra>=0?'#2e7d5b':'#c0392b'}">${fmtBRL(m.sobra)}</td></tr>`).join('')}</tbody></table>`) : ''}
 ${sec('🧾 Contas do mês', contas.length ? `<table><thead><tr><th>Conta</th><th>Vencimento</th><th class="n">Valor</th><th>Situação</th></tr></thead><tbody>${contas.sort((a,b)=>(a.dia||99)-(b.dia||99)).map(v => `<tr><td>${esc(v.nome)}</td><td>${v.dia ? 'dia ' + v.diaReal : '—'}</td><td class="n">${fmtBRL(v.valor)}</td><td class="${v.pago ? 'ok' : 'pend'}">${v.pago ? '✓ pago' : 'a pagar'}</td></tr>`).join('')}<tr><td colspan="2"><b>Total</b></td><td class="n"><b>${fmtBRL(r.contas)}</b></td><td></td></tr></tbody></table>` : '')}
 <div class="dois">
-${sec('💳 Faturas', faturas.length ? `<table><thead><tr><th>Cartão</th><th class="n">Total</th><th class="n">Seu</th><th>Situação</th></tr></thead><tbody>${faturas.map(c => `<tr><td>${esc(c)}${c === plano.carro.cartao ? ' 🚗' : ''}</td><td class="n">${fmtBRL(totalCartao(c))}</td><td class="n">${fmtBRL(totalCartaoMeu(c))}</td><td class="${dados.cartaoPago[c] ? 'ok' : 'pend'}">${dados.cartaoPago[c] ? '✓ paga' : 'a pagar'}</td></tr>`).join('')}</tbody></table>${tetoC ? `<p>Teto do cartão pessoal: ${fmtBRL(r.cartaoSemCarro)} de ${fmtBRL(tetoC)} (${(r.cartaoSemCarro/tetoC*100).toFixed(0)}%)</p>${barra(r.cartaoSemCarro/tetoC*100, corP(r.cartaoSemCarro/tetoC*100))}` : ''}` : '')}
+${sec('💳 Faturas', faturas.length ? `<table><thead><tr><th>Cartão</th><th class="n">Total</th><th class="n">Seu</th><th>Situação</th></tr></thead><tbody>${faturas.map(c => `<tr><td>${esc(c)}${c === plano.carro.cartao ? ' 🚗' : ''}</td><td class="n">${fmtBRL(totalCartao(c))}</td><td class="n">${fmtBRL(totalCartaoMeu(c))}</td><td class="${faturaQuitada(c) ? 'ok' : 'pend'}">${faturaQuitada(c) ? '✓ paga' : 'a pagar ' + fmtBRL(faltaFatura(c))}${descFat(c) ? ' · 🏷 desc. ' + fmtBRL(descFat(c)) : ''}${adiantFat(c) ? ' · 💵 adiant. ' + fmtBRL(adiantFat(c)) : ''}</td></tr>`).join('')}</tbody></table>${tetoC ? `<p>Teto do cartão pessoal: ${fmtBRL(r.cartaoSemCarro)} de ${fmtBRL(tetoC)} (${(r.cartaoSemCarro/tetoC*100).toFixed(0)}%)</p>${barra(r.cartaoSemCarro/tetoC*100, corP(r.cartaoSemCarro/tetoC*100))}` : ''}` : '')}
 ${sec('🔎 Cartão por categoria', cats.length ? `<table><thead><tr><th>Categoria</th><th class="n">Valor</th><th>Teto</th></tr></thead><tbody>${cats.map(([c,v]) => { const t = Number((plano.tetoCat||{})[c])||0, p = t ? v/t*100 : v/somaCat*100; return `<tr><td>${esc(c)}</td><td class="n">${fmtBRL(v)}</td><td>${t ? `${barra(p, corP(p))}<small>${p.toFixed(0)}% de ${fmtBRL(t)}</small>` : `<small style="color:#8b7699">${(v/somaCat*100).toFixed(0)}% da fatura</small>`}</td></tr>`; }).join('')}</tbody></table>` : '')}
 </div>
 <div class="dois">
@@ -2905,6 +2941,12 @@ document.querySelector('main').addEventListener('click', async e => {
     case 'addmanual':
       dados.cartoes[cartaoAtivo].push({ id: uid(), data: hojeISO(), descricao:'Nova compra', parcela:'1/1', valor:0, terceiro:'', terceiroPago:false, pendente:false, origem:'manual' });
       mudou(); break;
+    case 'ajadd': {
+      const v = parseValorBR($('ajVal')?.value || ''); if (!(v > 0)){ toast('Digite o valor.'); $('ajVal')?.focus(); return; }
+      const tipo = $('ajTipo')?.value === 'desc' ? 'desc' : 'adiant', obs = ($('ajObs')?.value || '').trim();
+      dados.ajFat = dados.ajFat || {}; (dados.ajFat[cartaoAtivo] = dados.ajFat[cartaoAtivo] || []).push({ id: uid(), tipo, valor: v, data: hojeISO(), obs });
+      mudou(); toast(tipo === 'desc' ? `🏷 Desconto de ${fmtBRL(v)} no ${cartaoAtivo}. Falta pagar ${fmtBRL(faltaFatura(cartaoAtivo))}.` : `💵 Adiantamento de ${fmtBRL(v)} no ${cartaoAtivo}. Falta pagar ${fmtBRL(faltaFatura(cartaoAtivo))}.`); break; }
+    case 'ajdel': { if (!confirm('Excluir este lançamento?')) return; dados.ajFat[cartaoAtivo] = ajFatLista(cartaoAtivo).filter(a => a.id !== id); if (!dados.ajFat[cartaoAtivo].length) delete dados.ajFat[cartaoAtivo]; mudou(); break; }
     case 'delitem': { const idx = +b.dataset.idx; if (confirm('Excluir esta compra?')){ dados.cartoes[cartaoAtivo].splice(idx,1); mudou(); } break; }
     case 'repar': {
       const idx = +b.dataset.idx, item = dados.cartoes[cartaoAtivo][idx];
@@ -3147,7 +3189,7 @@ async function zerarMes(){
   clearTimeout(saveTimer);
   dados.despesas = dados.despesas.filter(d => d.fixo || d.parcelaGrupoId).map(d => ({ ...d, pago:false }));
   Object.keys(dados.cartoes).forEach(c => { dados.cartoes[c] = []; });
-  dados.cartaoPago = {}; dados.faturaValor = {}; dados.recebTerc = {}; dados.inicioOk = {}; dados.entradas = []; dados.trancado = false;
+  dados.cartaoPago = {}; dados.faturaValor = {}; dados.recebTerc = {}; dados.ajFat = {}; dados.inicioOk = {}; dados.entradas = []; dados.trancado = false;
   dados.carro.itens = dados.carro.itens.filter(i => i.fixo).map(i => ({ ...i, pago:false }));
   await salvarDados(); renderTudo(); toast(`🧹 ${mes} zerado. Ficaram as contas fixas e parceladas.`);
 }
