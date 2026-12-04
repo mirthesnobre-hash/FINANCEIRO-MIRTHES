@@ -569,7 +569,7 @@ function normalizar(d){
   if (!d) return d;
   d.saldos = d.saldos || {}; d.salarios = d.salarios || {};
   d.despesas = d.despesas || []; d.reservas = d.reservas || [];
-  d.cartoes = d.cartoes || {}; d.cartaoPago = d.cartaoPago || {}; d.faturaValor = d.faturaValor || {}; d.recebTerc = d.recebTerc || {}; d.entradas = d.entradas || []; d.ajFat = d.ajFat || {};
+  d.cartoes = d.cartoes || {}; d.cartaoPago = d.cartaoPago || {}; d.faturaValor = d.faturaValor || {}; d.recebTerc = d.recebTerc || {}; d.entradas = d.entradas || []; d.ajFat = d.ajFat || {}; d.fatPdf = d.fatPdf || {}; d.logSistema = d.logSistema || [];
   d.carro = d.carro || { itens: [] }; d.carro.itens = d.carro.itens || [];
   d.carro.itens.forEach(x => { if (!x.id) x.id = uid(); });
   d.despesas.forEach(x => { if (!x.id) x.id = uid(); });
@@ -583,7 +583,7 @@ async function salvarIndice(){ try{ await window.storage.set('meses-indice', JSO
 async function carregarIndice(){ try{ const r = await window.storage.get('meses-indice', false); if (r?.value) return JSON.parse(r.value); }catch(e){} return null; }
 async function salvarMesAtivoPref(){ try{ await window.storage.set('mes-ativo', mesAtivo, false); }catch(e){} }
 async function carregarMesAtivoPref(){ try{ const r = await window.storage.get('mes-ativo', false); if (r?.value) return r.value; }catch(e){} return null; }
-async function salvarDados(){ try{ await window.storage.set(chaveMes(mesAtivo), JSON.stringify(dados), false); return true; }catch(e){ console.error('Erro ao salvar', e); return false; } }
+async function salvarDados(){ if (window.__restaurando) return true; try{ await window.storage.set(chaveMes(mesAtivo), JSON.stringify(dados), false); return true; }catch(e){ console.error('Erro ao salvar', e); return false; } }
 async function carregarDados(chave){ try{ const r = await window.storage.get(chaveMes(chave), false); if (r?.value) return normalizar(JSON.parse(r.value)); }catch(e){} return null; }
 async function salvarPlano(){ try{ await window.storage.set('plano', JSON.stringify(plano), false); }catch(e){ console.error(e); } }
 async function carregarPlano(){
@@ -595,7 +595,9 @@ async function carregarPlano(){
   if (!Array.isArray(plano.guardado.pessoas)) plano.guardado.pessoas = [];
   if (!Array.isArray(plano.caixinhas)) plano.caixinhas = [];
   plano.tetoCat = plano.tetoCat || {}; plano.vencCartao = plano.vencCartao || {}; plano.fechCartao = plano.fechCartao || {};
+  if (!plano.finaisCartao) plano.finaisCartao = { 'Porto Seguro': ['2128', '9210'] };
 }
+function finaisDe(c){ return ((plano.finaisCartao||{})[c]||[]).filter(Boolean); }
 
 function flashSave(){ const el = $('saveInd'); el.classList.add('show'); clearTimeout(el._t); el._t = setTimeout(()=>el.classList.remove('show'), 1200); }
 let saveTimer = null;
@@ -684,6 +686,7 @@ async function sincronizarParcelasFuturas(item){
       if (it.parcelaGrupoId === item.parcelaGrupoId){
         if (Number(it.valor) !== Number(item.valor)){ it.valor = item.valor; mudou = true; }
         if ((it.terceiro||'') !== (item.terceiro||'')){ it.terceiro = item.terceiro || ''; mudou = true; }
+        if ((it.final||'') !== (item.final||'')){ it.final = item.final || ''; mudou = true; }
       }
     }));
     if (mudou) await window.storage.set(chaveMes(mesChave), JSON.stringify(d), false);
@@ -707,7 +710,7 @@ async function propagarParcelas(idxItem){
     const { d, criado } = await garantirMesParaParcela(mesAlvo, dados);
     if (criado) novos.push(mesAlvo);
     d.cartoes[cartaoAtivo].push({ id: uid(), data: item.data || '', descricao: item.descricao, parcela: `${atual+i}/${total}`, valor: item.valor,
-      terceiro: item.terceiro || '', pendente:false, origem:'parcela-auto', parcelaGrupoId: grupoId,
+      terceiro: item.terceiro || '', final: item.final || '', pendente:false, origem:'parcela-auto', parcelaGrupoId: grupoId,
       ...(item.carro ? { carro:true, tipo: item.tipo } : {}) });
     await window.storage.set(chaveMes(mesAlvo), JSON.stringify(d), false);
   }
@@ -804,8 +807,36 @@ const guardadoTotal = () => plano.guardado.pessoas.reduce((s,p)=>s+saldoPessoa(p
 function saldoPessoa(p){ return (p.movs||[]).reduce((s,m)=>s+(m.tipo==='out' ? -1 : 1)*(Number(m.valor)||0),0); }
 const somaObj = o => Object.values(o||{}).reduce((s,v)=>s+(Number(v)||0),0);
 // Adiantamentos (já paguei parte da fatura) e descontos (o banco abateu) — por cartão, no mês da fatura
+let ajFinalSel = '';
+let qaFinalSel = {}; // final escolhido no ⚡ por cartão
+// leva o final do cartão para as outras parcelas da mesma compra (meses seguintes)
+async function propagarFinal(item, card){
+  if (!item || !item.parcelaGrupoId) return;
+  for (const ch of mesesDisponiveis){
+    if (ch <= mesAtivo) continue;
+    const d = await carregarDados(ch); if (!d) continue; let m = false;
+    (d.cartoes[card]||[]).forEach(it => { if (it.parcelaGrupoId === item.parcelaGrupoId && ((it.final||'') !== (item.final||'') || !!it.finalAuto !== !!item.finalAuto)){ it.final = item.final || ''; it.finalAuto = !!item.finalAuto; m = true; } });
+    if (m) await window.storage.set(chaveMes(ch), JSON.stringify(d), false);
+  }
+}
+// 🗑 excluir um cartão (deste mês em diante; os meses anteriores guardam o histórico)
+async function excluirCartao(c){
+  if (dados.trancado){ toast('O mês está trancado.'); return; }
+  if (Object.keys(dados.cartoes).length <= 1){ toast('Precisa ficar pelo menos um cartão.'); return; }
+  const n = (dados.cartoes[c]||[]).length;
+  if (false && !confirm(`Excluir o cartão ${c}?\n\nEle sai de ${labelMes(mesAtivo)} e dos meses seguintes${n ? `, junto com as ${n} compra(s) deste mês e as parcelas futuras dele` : ''}.\nOs meses anteriores continuam com o histórico.\n\nDica: baixe um backup antes (⚙ → ⬇ Backup).`)) return;
+
+  const tira = d => { delete d.cartoes[c]; if (d.cartaoPago) delete d.cartaoPago[c]; if (d.faturaValor) delete d.faturaValor[c]; if (d.ajFat) delete d.ajFat[c]; if (d.fatPdf) delete d.fatPdf[c]; };
+  tira(dados);
+  for (const ch of mesesDisponiveis){ if (ch <= mesAtivo) continue; const d = await carregarDados(ch); if (d && d.cartoes[c]){ tira(d); await window.storage.set(chaveMes(ch), JSON.stringify(d), false); } }
+  if (plano.carro.cartao === c) plano.carro.cartao = '';
+  if (plano.finaisCartao) delete plano.finaisCartao[c];
+  await salvarPlano();
+  cartaoAtivo = Object.keys(dados.cartoes)[0]; editandoId = null; mudou();
+  toast(`🗑 ${c} excluído a partir de ${labelMes(mesAtivo)}.`);
+}
 function ajFatLista(n, d){ d = d || dados; return ((d.ajFat||{})[n]||[]); }
-function descFat(n, d){ return ajFatLista(n, d).filter(a => a.tipo === 'desc').reduce((s,a)=>s+(Number(a.valor)||0),0); }
+function descFat(n, d){ return ajFatLista(n, d).filter(a => a.tipo === 'desc' || a.tipo === 'estorno').reduce((s,a)=>s+(Number(a.valor)||0),0); }
 function adiantFat(n, d){ return ajFatLista(n, d).filter(a => a.tipo === 'adiant').reduce((s,a)=>s+(Number(a.valor)||0),0); }
 function somaCompras(n, d){ d = d || dados; return (d.cartoes[n]||[]).reduce((s,i)=>s+(Number(i.valor)||0),0); }
 // total da fatura = compras − descontos (o desconto diminui o valor da fatura e o seu gasto)
@@ -1566,7 +1597,7 @@ function contasBloco(){
 // =====================================================================
 // TELA 3 — CARTÕES (lançamento rápido + fatura aberta/fechada)
 // =====================================================================
-let editandoId = null, qaTerc = '', qaData = '', secAberta = null, secFechou = false, qaModo = 'total', soFaltaConferir = false, fatVisao = 'pagar';
+let editandoId = null, qaTerc = '', qaData = '', secAberta = null, secFechou = false, qaModo = 'total', soFaltaConferir = false, fatVisao = 'pagar', soSistema = false;
 const pad2 = n => String(n).padStart(2,'0');
 // Em qual fatura (mês em que ela é paga) uma compra cai, pelo dia de fechamento do cartão
 function mesDaFatura(card, iso){
@@ -1672,11 +1703,12 @@ async function lancarRapido(){
   if (!(r.total > 0)){ toast('Preencha o valor.'); $('qaValor').focus(); return; }
   const card = cartaoAtivo, iso = r.data; qaData = iso;
   const ehCarro = card === plano.carro.cartao;
-  const res = await inserirCompra(card, { data: iso, descricao: r.desc, parcela: r.parcela, valor: r.valor, terceiro: qaTerc.trim(), terceiroPago:false,
+  const finQa = finaisDe(card).length ? (qaFinalSel[card] ?? finaisDe(card)[0]) : '';
+  const res = await inserirCompra(card, { data: iso, descricao: r.desc, parcela: r.parcela, valor: r.valor, terceiro: qaTerc.trim(), terceiroPago:false, final: finQa,
     pendente:false, origem:'manual', ...(ehCarro ? { tipo: tipoAuto(r.desc) } : {}) });
   qaTerc = ''; qaModo = 'total';
   renderTudo();
-  toast(`✅ ${r.desc} ${res.total > 1 ? `${res.total}x de ${fmtBRL(r.valor)}` : fmtBRL(r.valor)} no ${card} → você paga em ${faturaInfo(card, res.destino).quando}${res.total > 1 ? ' (1ª parcela)' : ''}.`);
+  toast(`✅ ${r.desc} ${res.total > 1 ? `${res.total}x de ${fmtBRL(r.valor)}` : fmtBRL(r.valor)} no ${card}${finQa ? ' final ' + finQa : ''} → você paga em ${faturaInfo(card, res.destino).quando}${res.total > 1 ? ' (1ª parcela)' : ''}.`);
   setTimeout(() => { $('qaDesc')?.focus(); }, 30);
 }
 
@@ -1725,6 +1757,7 @@ function renderFaturas(){
   let h = `<div class="card qa-card">
     <h3 class="card-title">⚡ Lançar compra no cartão</h3>
     <div class="chips" style="margin:0 0 10px">${nomes.map(c => `<button class="chip-btn ${c===cartaoAtivo?'on':''}" data-act="cartao" data-c="${escAttr(c)}">${c === plano.carro.cartao ? '🚗 ' : '💳 '}${esc(c)}</button>`).join('')}${dis?'':'<button class="chip-btn" data-act="novocartao">+ cartão</button>'}</div>
+    ${finaisDe(cartaoAtivo).length ? `<div class="chips" style="margin:-4px 0 10px;align-items:center"><span class="muted" style="font-size:12.5px;margin-right:4px">Qual cartão:</span>${finaisDe(cartaoAtivo).map((f,i) => `<button class="chip-btn ${(qaFinalSel[cartaoAtivo] ?? finaisDe(cartaoAtivo)[0]) === f ? 'on' : ''}" data-act="qafinal" data-v="${escAttr(f)}" type="button">💳 final ${esc(f)}${i === 0 ? ' · principal' : ' · adicional'}</button>`).join('')}</div>` : ''}
     <div class="qa-grid">
       <label>Data<input id="qaData" class="in-data" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" value="${fmtData(qaData || hojeISO())}" ${dis}></label>
       <label class="qa-desc">O que é<input id="qaDesc" placeholder="ex.: Mercado, iFood, Farmácia" autocomplete="off" ${dis}></label>
@@ -1749,6 +1782,14 @@ function renderFaturas(){
   h += `<div class="visao"><button class="vis-btn ${fatVisao==='pagar'?'on':''}" data-act="visao" data-v="pagar">💸 Faturas que pago em ${mesN}<small>o que sai da conta no mês</small></button><button class="vis-btn ${fatVisao==='compras'?'on':''}" data-act="visao" data-v="compras">🛍 Compras que fiz em ${mesN}<small>o que eu gastei no mês</small></button></div>`;
   if (fatVisao === 'compras'){ h += `<div class="card" id="comprasMes"><div class="muted">Juntando suas compras de ${mesN}…</div></div>`; el.innerHTML = h; previaCompra(); renderComprasDoMes(); return; }
 
+  // 🤖 Avisos do que o sistema lançou sozinho (para você conferir)
+  { const logs = (dados.logSistema||[]).filter(l => !l.card || l.card === cartaoAtivo || true);
+    if (logs.length) h += `<div class="card" style="border:2px solid #c0392b"><h3 class="card-title" style="color:#c0392b">🤖 O sistema lançou sozinho · confira</h3>` + logs.map(l => `
+      <div style="padding:10px 0;border-top:1px solid var(--line)"><div class="muted" style="font-size:12px;margin-bottom:4px">📄 PDF do <b>${esc(l.card)}</b> · ${new Date(l.em).toLocaleString('pt-BR', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' })}</div>
+        <ul style="margin:0;padding-left:18px;font-size:13.5px;line-height:1.55">${l.itens.map(t => `<li>${t}</li>`).join('')}</ul>
+        <div class="row-r" style="margin-top:8px"><button class="btn sm" data-act="logok" data-id="${l.id}">✓ Conferi, pode tirar o aviso</button></div></div>`).join('')
+      + `<div class="footnote">As compras mexidas pelo sistema têm o selo <b style="color:#c0392b">🤖</b>. Use o filtro "🤖 só o que o sistema mexeu" na lista.</div></div>`; }
+
   // 2) Cartões: fatura deste mês + fatura aberta
   h += `<div class="cards-grid">` + nomes.map(c => {
     const tot = totalCartao(c), meu = totalCartaoMeu(c), pago = !!dados.cartaoPago[c];
@@ -1759,14 +1800,17 @@ function renderFaturas(){
     return `<div class="cc ${c===cartaoAtivo?'on':''}" data-act-card="${escAttr(c)}">
       <div class="cc-top"><b>${c === plano.carro.cartao ? '🚗' : '💳'} ${esc(c)}</b><span class="pl-tag" style="color:${st[1]}">${st[0]}</span></div>
       <div class="cc-lbl">💸 ${pago ? 'Paga' : 'Você paga'} em <b>${faturaInfo(c, mesAtivo).quando}</b>${faturaInfo(c, mesAtivo).periodo ? `<br>🛍 ${faturaInfo(c, mesAtivo).periodo}` : ''}</div>
-      <div class="cc-val">${fmtBRL(tot)}</div>
+      <div class="cc-val">${fmtBRL(totalFatura(c))}</div>${totalFatura(c) !== tot ? `<div class="muted" style="font-size:11.5px">total da fatura (banco) · compras ${fmtBRL(somaCompras(c))}</div>` : ''}
       ${tot !== meu ? `<div class="muted">seu ${fmtBRL(meu)} · de outros ${fmtBRL(tot-meu)}</div>` : ''}
+      ${finaisDe(c).length ? `<div class="muted" style="font-size:12px">${finaisDe(c).map(f => `💳 ${esc(f)}: ${fmtBRL((dados.cartoes[c]||[]).filter(i => i.final === f).reduce((s,i)=>s+(Number(i.valor)||0),0))}`).join(' · ')}${(dados.cartoes[c]||[]).some(i => !finaisDe(c).includes(i.final||'')) ? ` · <span style="color:#a8712c">❓ sem final ${fmtBRL((dados.cartoes[c]||[]).filter(i => !finaisDe(c).includes(i.final||'')).reduce((s,i)=>s+(Number(i.valor)||0),0))}</span>` : ''}</div>` : ''}
       ${descFat(c) > 0 ? `<div class="muted" style="color:var(--green)">🏷 desconto −${fmtBRL(descFat(c))}</div>` : ''}
       ${adiantFat(c) > 0 ? `<div class="muted">💵 adiantado −${fmtBRL(adiantFat(c))} · <b style="color:var(--text)">falta ${fmtBRL(faltaFatura(c))}</b></div>` : ''}
       ${(dados.cartoes[c]||[]).length ? `<div class="muted" style="font-size:11.5px">✅ ${(dados.cartoes[c]||[]).filter(i => i.ok).length}/${(dados.cartoes[c]||[]).length} conferidas</div>` : ''}
       <div class="cc-prox" data-prox="${escAttr(c)}"></div>
       <details class="mini" onclick="event.stopPropagation()"><summary>⚙ datas do cartão</summary>
         <div class="form-grid" style="margin-top:6px"><label>Fecha dia<input class="num" inputmode="numeric" maxlength="2" data-fech="${escAttr(c)}" value="${(plano.fechCartao||{})[c]||''}" placeholder="ex.: 3" ${dis}></label><label>Vence dia<input class="num" inputmode="numeric" maxlength="2" data-vfat="${escAttr(c)}" value="${plano.vencCartao[c]||''}" placeholder="ex.: 10" ${dis}></label></div>
+        ${dis ? '' : `<button class="btn sm danger" style="margin-top:10px" data-c="${escAttr(c)}" onclick="event.stopPropagation(); cartaoAtivo = this.dataset.c; excluindoCartao = this.dataset.c; renderFaturas(); setTimeout(() => document.querySelector('[data-act=delcardok]')?.scrollIntoView({ block:'center', behavior:'smooth' }), 30);">🗑 Excluir este cartão</button>`}
+        <label style="display:block;margin-top:8px">Finais dos cartões (titular e adicionais)<input data-finais="${escAttr(c)}" value="${escAttr(finaisDe(c).join(', '))}" placeholder="ex.: 2128, 9210" ${dis} style="width:100%"></label>
         <div class="footnote">Está no app do banco, na fatura ("melhor dia de compra" = dia seguinte ao fechamento).</div>
       </details>
     </div>`; }).join('') + `</div>`;
@@ -1775,25 +1819,44 @@ function renderFaturas(){
   const itens = (dados.cartoes[cartaoAtivo]||[]).map((it,i)=>({...it,_i:i})).sort((a,b)=>(b.data||'').localeCompare(a.data||''));
   const pend = itens.filter(i => i.pendente).length, nOk = itens.filter(i => i.ok).length, pctOk = itens.length ? nOk / itens.length * 100 : 0;
   const totOk = itens.filter(i => i.ok).reduce((s,i)=>s+(Number(i.valor)||0),0), totAll = itens.reduce((s,i)=>s+(Number(i.valor)||0),0);
-  const mostrar = soFaltaConferir ? itens.filter(i => !i.ok) : itens;
+  const mostrar0 = (soFaltaConferir ? itens.filter(i => !i.ok) : itens).filter(i => !soSistema || i.origem === 'pdf' || i.finalAuto);
+  const nSist = itens.filter(i => i.origem === 'pdf' || i.finalAuto).length;
+  const finsA = finaisDe(cartaoAtivo), agrupa = finsA.length > 0;
+  const grpDe = it => it.final ? it.final : '?';
+  const ordemG = g => { const k = finsA.indexOf(g); return k >= 0 ? k : g === '?' ? 999 : 500; };
+  const mostrar = agrupa ? mostrar0.slice().sort((a,b) => ordemG(grpDe(a)) - ordemG(grpDe(b)) || (b.data||'').localeCompare(a.data||'')) : mostrar0;
+  let ultG = null;
+  const grpHead = it => {
+    if (!agrupa) return ''; const g = grpDe(it); if (g === ultG) return ''; ultG = g;
+    const doG = itens.filter(i => grpDe(i) === g), sub = doG.reduce((s,i)=>s+(Number(i.valor)||0),0);
+    const est = g === '?' ? 0 : ajFatLista(cartaoAtivo).filter(a => a.final === g && (a.tipo === 'estorno' || a.tipo === 'desc')).reduce((s,a)=>s+(Number(a.valor)||0),0);
+    const nome = g === '?' ? '❓ Sem final definido' : `💳 NR. ${esc(g)}${finsA.indexOf(g) === 0 ? ' · principal' : finsA.includes(g) ? ' · adicional' : ''}`;
+    return `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin:${ultG === grpDe(mostrar[0]) ? '4px' : '16px'} 0 4px;padding:8px 10px;border-radius:8px;background:var(--surface-2);border-left:4px solid ${g === '?' ? '#a8712c' : '#8a5a9c'}">
+      <b>${nome}</b><span style="font-size:13px">${doG.length} compra(s) · ${fmtBRL(sub)}${est ? ` · <span style="color:var(--green)">↩ −${fmtBRL(est)}</span>` : ''} · Subtotal <b style="font-size:14.5px">${fmtBRL(sub - est)}</b></span>
+      ${g === '?' && !dis ? `<div style="width:100%;font-size:12.5px" class="muted">Toque no final certo em cada compra, ou mande todas de uma vez: ${finsA.map(f => `<button class="chip-btn" data-act="setfinaltodas" data-v="${escAttr(f)}" type="button">todas → ${esc(f)}</button>`).join(' ')}</div>` : ''}
+    </div>`; };
   const fiA = faturaInfo(cartaoAtivo, mesAtivo);
+  h += excluindoCartao === cartaoAtivo ? `<div class="card" style="border:2px solid #c0392b"><b style="color:#c0392b">🗑 Excluir o cartão ${esc(cartaoAtivo)}?</b>
+      <div style="font-size:13.5px;margin:6px 0 10px;line-height:1.5">Ele sai de <b>${labelMes(mesAtivo)}</b> e dos meses seguintes${(dados.cartoes[cartaoAtivo]||[]).length ? `, junto com as <b>${(dados.cartoes[cartaoAtivo]||[]).length} compra(s)</b> deste mês e as parcelas futuras dele` : ''}. Os meses anteriores continuam com o histórico. Se tiver dúvida, baixe um backup antes (⚙ → ⬇ Backup).</div>
+      <div class="row-r"><button class="btn sm danger" data-act="delcardok">Sim, excluir</button><button class="btn sm" data-act="delcardnao">Cancelar</button></div></div>` : '';
   h += `<div class="card"><div class="fat-head"><h3 class="card-title" style="margin:0">💸 ${esc(cartaoAtivo||'')} · fatura que você paga em ${fiA.quando}</h3><span class="muted">${itens.length} compra(s) · ${fmtBRL(totAll)}${pend ? ` · <b style="color:#a8712c">${pend} importada(s)</b>` : ''}</span></div>
+    ${dis || Object.keys(dados.cartoes).length <= 1 ? '' : `<div style="margin-top:6px"><button class="chip-btn" data-act="delcard" style="color:#c0392b">🗑 Excluir o cartão ${esc(cartaoAtivo)}</button></div>`}
     ${fiA.periodo ? `<div class="muted" style="margin-top:4px">🛍 Entram aqui as ${fiA.periodo} (e as parcelas de compras antigas).</div>` : `<div class="muted" style="margin-top:4px">⚙ Coloque o dia de fechamento e de vencimento do ${esc(cartaoAtivo)} (no card acima) para ver o período das compras.</div>`}
     ${itens.length ? `<div class="conf-box">
       <div class="conf-top"><span>✅ Conferidas <b>${nOk} de ${itens.length}</b> · ${fmtBRL(totOk)} de ${fmtBRL(totAll)}</span>${nOk === itens.length ? '<b style="color:var(--green)">🎉 Fatura toda conferida!</b>' : ''}</div>
       <div class="bar" style="height:8px;margin:6px 0 8px"><i style="width:${pctOk}%;background:var(--green)"></i></div>
-      <div class="row-r"><button class="chip-btn ${soFaltaConferir?'on':''}" data-act="soconf">${soFaltaConferir ? '👁 mostrar todas' : '🔎 só as que faltam conferir'}</button>
+      <div class="row-r">${nSist || soSistema ? `<button class="chip-btn ${soSistema?'on':''}" data-act="sosist" style="border-color:#c0392b">🤖 só o que o sistema mexeu (${nSist})</button>` : ''}<button class="chip-btn ${soFaltaConferir?'on':''}" data-act="soconf">${soFaltaConferir ? '👁 mostrar todas' : '🔎 só as que faltam conferir'}</button>
         ${nOk < itens.length && !dis ? '<button class="chip-btn" data-act="okfatura">✓ marcar todas como OK</button>' : ''}${nOk && !dis ? '<button class="chip-btn" data-act="desokfatura">↺ desmarcar todas</button>' : ''}</div>
     </div>` : ''}
     <div id="listaProx"></div>
     ${pend ? `<div style="margin:10px 0 0"><button class="btn sm primary" data-act="okall" ${dis}>✔ Confirmar as ${pend} importadas</button></div>` : ''}
     <div style="margin-top:8px">` + (mostrar.length ? mostrar.map(it => {
       const ed = editandoId === it.id;
-      return `<div class="cp ${it.pendente?'pend':''} ${it.ok?'okd':''}" data-idx="${it._i}">
+      return grpHead(it) + `<div class="cp ${it.pendente?'pend':''} ${it.ok?'okd':''}" data-idx="${it._i}">
         <div class="cp-main" data-act-edit="${it.id}">
           <button class="ok-btn ${it.ok?'on':''}" data-act="cpok" data-id="${it.id}" ${dis} title="Conferido">${it.ok ? '✓ OK' : 'OK?'}</button>
           <span class="cp-data">${it.data ? fmtData(it.data).slice(0,5) : '--/--'}</span>
-          <span class="cp-desc">${esc(it.descricao)}${it.parcela && it.parcela !== '1/1' ? ` <span class="pl-tag" style="color:#8a5a9c">${esc(it.parcela)}</span>` : ''}${ehTerc(it) ? ` <span class="pl-tag" style="color:#a8712c">👤 ${esc(it.terceiro)}</span>` : ''}${it.pendente ? ' <span class="pl-tag" style="color:#a8712c">conferir</span>' : ''}</span>
+          <span class="cp-desc">${esc(it.descricao)}${it.parcela && it.parcela !== '1/1' ? ` <span class="pl-tag" style="color:#8a5a9c">${esc(it.parcela)}</span>` : ''}${ehTerc(it) ? ` <span class="pl-tag" style="color:#a8712c">👤 ${esc(it.terceiro)}</span>` : ''}${it.pendente ? ' <span class="pl-tag" style="color:#a8712c">conferir</span>' : ''}${it.origem === 'pdf' ? ' <span class="pl-tag" style="color:#c0392b" title="Lançada pelo sistema a partir do PDF">🤖 lançada pelo PDF</span>' : ''}${it.finalAuto ? ` <span class="pl-tag" style="color:#c0392b" title="O final foi colocado pelo sistema">🤖 final ${esc(it.final)} pela fatura</span>` : ''}${agrupa && !it.final && !dis ? ` ${finsA.map(f => `<button class="chip-btn" style="padding:2px 8px;font-size:11.5px" data-act="setfinal" data-id="${it.id}" data-v="${escAttr(f)}" type="button">${esc(f)}</button>`).join(' ')}` : ''}</span>
           <b class="cp-val">${fmtBRL(it.valor)}</b>
         </div>
         ${ed ? `<div class="cp-edit">
@@ -1803,6 +1866,7 @@ function renderFaturas(){
             <label>Valor<input class="num" inputmode="decimal" data-f="valor" value="${fmtNum(it.valor)}" ${dis}></label>
             <label>Parcela<input data-f="parcela" value="${escAttr(it.parcela||'')}" placeholder="1/1" ${dis}></label>
             <label>De quem é<input data-f="terceiro" value="${escAttr(it.terceiro||'')}" placeholder="minha" ${dis}></label>
+            ${agrupa ? `<label>Cartão<select data-f="final" ${dis}><option value="">❓ sem final</option>${finsA.concat(it.final && !finsA.includes(it.final) ? [it.final] : []).map(f => `<option value="${escAttr(f)}" ${it.final === f ? 'selected' : ''}>💳 final ${esc(f)}</option>`).join('')}</select></label>` : ''}
           </div>
           <div class="row-r" style="margin-top:10px;justify-content:flex-end">
             ${it.pendente ? `<button class="btn sm primary" data-act="ok" data-id="${it.id}" ${dis}>✔ Está certa</button>` : ''}
@@ -1811,36 +1875,77 @@ function renderFaturas(){
           </div></div>` : ''}
       </div>`; }).join('')
       : itens.length ? '<div class="empty-state">Tudo conferido nesta fatura. ✅</div>' : `<div class="empty-state">Nenhuma compra no ${esc(cartaoAtivo)} na fatura de ${labelMes(mesAtivo)}.<br>Use o ⚡ lá em cima para lançar.</div>`)
-    + `</div><div class="footnote">Confira com o app do banco e toque em <b>OK?</b> em cada compra que está certa. Toque no nome para corrigir ou excluir.</div></div>`;
+    + `</div>` + (() => { if (!itens.length) return '';
+        const ajs = ajFatLista(cartaoAtivo), est = ajs.filter(a => a.tipo === 'estorno' || a.tipo === 'desc').reduce((x,a)=>x+(Number(a.valor)||0),0), pa = ajs.filter(a => a.tipo === 'pagoAntes').reduce((x,a)=>x+(Number(a.valor)||0),0);
+        const comp = somaCompras(cartaoAtivo), tf = totalFatura(cartaoAtivo), adt = adiantFat(cartaoAtivo), falta = faltaFatura(cartaoAtivo);
+        const fvD = (dados.faturaValor||{})[cartaoAtivo], dig = fvD !== undefined && fvD !== null && fvD !== '';
+        const li = (t, v, extra) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;${extra||''}"><span>${t}</span><span>${v}</span></div>`;
+        return `<div style="margin-top:14px;padding:12px 14px;border-radius:10px;border:2px solid #c0392b;font-size:14px">
+          ${finsA.length ? finsA.map(f => { const sb = itens.filter(i => i.final === f).reduce((x,i)=>x+(Number(i.valor)||0),0); return li(`💳 Compras NR. ${esc(f)}`, fmtBRL(sb)); }).join('') + (itens.some(i => !finsA.includes(i.final||'')) ? li('❓ Compras sem final', fmtBRL(itens.filter(i => !finsA.includes(i.final||'')).reduce((x,i)=>x+(Number(i.valor)||0),0))) : '') : ''}
+          ${li('🛍 Total das compras', `<b>${fmtBRL(comp)}</b>`, finsA.length ? 'border-top:1px solid var(--line)' : '')}
+          ${est ? li('↩ Estornos / descontos', `<span style="color:var(--green)">−${fmtBRL(est)}</span>`) : ''}
+          ${pa ? li('✔ Pago antes do fechamento', `<span style="color:var(--green)">−${fmtBRL(pa)}</span>`) : ''}
+          ${li('<b>💳 TOTAL DA FATURA</b>' + (dig ? ' <span class="muted" style="font-size:12px">(valor do banco)</span>' : ''), `<b style="font-size:18px">${fmtBRL(tf)}</b>`, 'border-top:2px solid var(--text);margin-top:4px;padding-top:8px')}
+          ${dig && Math.abs((comp - est - pa) - tf) >= 0.02 ? `<div class="muted" style="font-size:12px">⚠ As compras do painel menos os abatimentos dão ${fmtBRL(comp - est - pa)}, diferente do banco. Confira as compras marcadas 🤖 / "conferir".</div>` : ''}
+          ${adt ? li('💵 Pago depois do fechamento', `<span style="color:var(--green)">−${fmtBRL(adt)}</span>`) + li('<b>👉 FALTA PAGAR</b>', `<b style="font-size:18px;color:#c0392b">${fmtBRL(falta)}</b>`) : ''}
+        </div>`; })()
+    + `<div class="footnote">Confira com o app do banco e toque em <b>OK?</b> em cada compra que está certa. Toque no nome para corrigir ou excluir.</div></div>`;
 
   // 3b) Adiantamentos e descontos da fatura do cartão selecionado
   if (cartaoAtivo){
     const aj = ajFatLista(cartaoAtivo).slice().sort((a,b)=>(b.data||'').localeCompare(a.data||'')), bruto = somaCompras(cartaoAtivo), dsc = descFat(cartaoAtivo), adt = adiantFat(cartaoAtivo);
     const fvD = (dados.faturaValor||{})[cartaoAtivo], digitado = fvD !== undefined && fvD !== null && fvD !== '', tf = totalFatura(cartaoAtivo), falta = faltaFatura(cartaoAtivo);
     const lin = (t, v, cor, forte) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 0;${forte ? 'border-top:1px solid var(--line);margin-top:2px;font-weight:700' : ''}"><span>${t}</span><span style="${cor ? 'color:' + cor : ''}">${v}</span></div>`;
-    h += `<div class="card"><h3 class="card-title">💵 Adiantamentos e 🏷 descontos · ${esc(cartaoAtivo)}</h3>
+    h += `<div class="card"><h3 class="card-title">💵 Adiantamentos, 🏷 descontos e ↩ estornos · ${esc(cartaoAtivo)}</h3>
       <div style="font-size:13.5px;max-width:420px">
-        ${digitado ? lin('💳 Valor da fatura (digitado do app do banco)', fmtBRL(tf)) : lin('🛍 Compras lançadas', fmtBRL(bruto)) + (dsc ? lin('🏷 Descontos', '−' + fmtBRL(dsc), 'var(--green)') : '') + lin('💳 Valor da fatura', fmtBRL(tf), null, true)}
+        ${digitado ? lin((dados.fatPdf||{})[cartaoAtivo]?.total === tf ? '💳 Valor da fatura (do PDF do banco)' : '💳 Valor da fatura (digitado do app do banco)', fmtBRL(tf)) : lin('🛍 Compras lançadas', fmtBRL(bruto)) + (dsc ? lin('🏷 Descontos e estornos', '−' + fmtBRL(dsc), 'var(--green)') : '') + lin('💳 Valor da fatura', fmtBRL(tf), null, true)}
         ${adt ? lin('💵 Já adiantei', '−' + fmtBRL(adt), 'var(--green)') : ''}
         ${lin(dados.cartaoPago[cartaoAtivo] ? '✓ Fatura marcada como paga' : '👉 Falta pagar', fmtBRL(dados.cartaoPago[cartaoAtivo] ? 0 : falta), dados.cartaoPago[cartaoAtivo] || !falta ? 'var(--green)' : '#a8712c', true)}
       </div>
       ${dis ? '' : `<div class="form-grid" style="margin-top:12px">
-        <label>Tipo<select id="ajTipo" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--text);font-size:14px"><option value="adiant">💵 Adiantei (paguei parte antes)</option><option value="desc">🏷 Desconto na fatura</option></select></label>
+        <label>Tipo<select id="ajTipo" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--text);font-size:14px"><option value="adiant">💵 Adiantei (paguei parte antes)</option><option value="estorno">↩ Estorno</option><option value="desc">🏷 Desconto na fatura</option></select></label>
+        ${finaisDe(cartaoAtivo).length ? `<label>Cartão<select id="ajFinal" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--text);font-size:14px"><option value="">📄 Fatura toda</option>${finaisDe(cartaoAtivo).map(f => `<option value="${escAttr(f)}" ${ajFinalSel === f ? 'selected' : ''}>💳 Final ${esc(f)}</option>`).join('')}</select></label>` : ''}
         <label>Valor<input class="num" inputmode="decimal" id="ajVal" placeholder="0,00"></label>
         <label>Observação<input id="ajObs" placeholder="ex.: pix 05/12, estorno…"></label>
       </div>
       <div class="row-r" style="margin-top:10px"><button class="btn sm primary" data-act="ajadd">＋ Lançar</button></div>`}
       ${aj.length ? `<div style="margin-top:12px">` + aj.map(a => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px">
-          <span>${a.tipo === 'desc' ? '🏷' : '💵'}</span><span class="cp-data">${a.data ? fmtData(a.data).slice(0,5) : ''}</span>
-          <span style="flex:1">${a.tipo === 'desc' ? 'Desconto' : 'Adiantamento'}${a.obs ? ` · <span class="muted">${esc(a.obs)}</span>` : ''}</span>
-          <b style="color:var(--green)">−${fmtBRL(a.valor)}</b>
+          <span>${a.tipo === 'desc' ? '🏷' : a.tipo === 'estorno' ? '↩' : a.tipo === 'pagoAntes' ? '✔' : '💵'}</span><span class="cp-data">${a.data ? fmtData(a.data).slice(0,5) : ''}</span>
+          <span style="flex:1">${a.tipo === 'desc' ? 'Desconto' : a.tipo === 'estorno' ? 'Estorno' : a.tipo === 'pagoAntes' ? 'Pago antes do fechamento <span class="muted">(já descontado no total da fatura)</span>' : 'Adiantamento'}${a.final ? ` <span class="pl-tag" style="color:#8a5a9c">💳 final ${esc(a.final)}</span>` : finaisDe(cartaoAtivo).length && a.tipo !== 'pagoAntes' ? ' <span class="pl-tag" style="color:var(--muted)">📄 fatura toda</span>' : ''}${a.origem === 'pdf' ? ' <span class="pl-tag" style="color:var(--muted)">📄 do PDF</span>' : ''}${a.obs ? ` · <span class="muted">${esc(a.obs)}</span>` : ''}</span>
+          <b style="color:${a.tipo === 'pagoAntes' ? 'var(--muted)' : 'var(--green)'}">${a.tipo === 'pagoAntes' ? '' : '−'}${fmtBRL(a.valor)}</b>
           ${dis ? '' : `<button class="btn sm danger" data-act="ajdel" data-id="${a.id}" title="Excluir">🗑</button>`}</div>`).join('') + `</div>` : ''}
-      <div class="footnote">💵 <b>Adiantamento</b>: o dinheiro já saiu da conta, então ele não entra no "falta pagar", mas o gasto continua contando. 🏷 <b>Desconto</b>: diminui o valor da fatura e o seu gasto do mês.${digitado ? ' Como você digitou o valor da fatura do app do banco, o desconto não é tirado de novo dele (o banco já desconta). Digite o valor total, antes do adiantamento.' : ''} Lance no mês em que a fatura vence.</div></div>`;
+      ${aj.length && finaisDe(cartaoAtivo).length ? (() => { const g = {}; aj.filter(a => a.tipo !== 'pagoAntes').forEach(a => { const k = a.final ? '💳 final ' + a.final : '📄 fatura toda'; g[k] = (g[k]||0) + (Number(a.valor)||0); });
+        return `<div class="muted" style="margin-top:8px;font-size:12.5px">Por cartão: ${Object.entries(g).map(([k,v]) => `${k} <b style="color:var(--text)">−${fmtBRL(v)}</b>`).join(' · ')}</div>`; })() : ''}
+      <div class="footnote">💵 <b>Adiantamento</b>: o dinheiro já saiu da conta, então ele não entra no "falta pagar", mas o gasto continua contando. 🏷 <b>Desconto</b> e ↩ <b>Estorno</b>: diminuem o valor da fatura e o seu gasto do mês.${digitado ? ' O valor da fatura veio do banco: estornos e pagamentos feitos antes do fechamento já estão descontados nele. Aqui você só lança o que pagar <b>depois</b> que a fatura fechou (💵 Adiantei).' : ''} Lance no mês em que a fatura vence.${finaisDe(cartaoAtivo).length ? '' : ' Tem cartão adicional? Coloque os finais em ⚙ datas do cartão.'}</div></div>`;
+  }
+
+  // 3c) Conferência com a fatura do banco (PDF)
+  { const F = (dados.fatPdf||{})[cartaoAtivo];
+    if (F){
+      const fins = Object.keys(F.compras||{}).sort((a,b) => (a === '?') - (b === '?') || finaisDe(cartaoAtivo).indexOf(a) - finaisDe(cartaoAtivo).indexOf(b));
+      const comp = fins.reduce((s,k)=>s+F.compras[k],0), est = (F.estornos||[]).reduce((s,c)=>s+c.valor,0), pa = (F.pagAntes||[]).reduce((s,c)=>s+c.valor,0);
+      const calc = Math.round((comp - est - pa) * 100) / 100, bate = F.total != null && Math.abs(calc - F.total) < 0.02;
+      const L = (t, v, cor, forte) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 0;${forte ? 'border-top:1px solid var(--line);font-weight:700' : ''}"><span>${t}</span><span style="${cor ? 'color:' + cor : ''}">${v}</span></div>`;
+      const painel = somaCompras(cartaoAtivo), difP = Math.round((painel - comp) * 100) / 100;
+      h += `<div class="card"><h3 class="card-title">📄 Fatura do banco · ${esc(cartaoAtivo)}${F.venc ? ` · vence ${fmtData(F.venc)}` : ''}</h3>
+        <div style="font-size:13.5px;max-width:460px">
+          ${fins.map(k => L(k === '?' ? '🛍 Compras' : `🛍 Compras NR. ${esc(k)}${finaisDe(cartaoAtivo).indexOf(k) === 0 ? ' (principal)' : ' (adicional)'}`, fmtBRL(F.compras[k]))).join('')}
+          ${est ? L(`↩ Estornos (${F.estornos.length})`, '−' + fmtBRL(est), 'var(--green)') : ''}
+          ${pa ? L(`✔ Pago antes do fechamento (${F.pagAntes.length})`, '−' + fmtBRL(pa), 'var(--green)') : ''}
+          ${L('= Total calculado', fmtBRL(calc), null, true)}
+          ${F.total != null ? L('📄 Total da fatura no banco', fmtBRL(F.total), bate ? 'var(--green)' : '#c0392b', true) : ''}
+        </div>
+        <div class="footnote" style="margin-top:8px">${F.total == null ? '⚠ Não achei o total no PDF. Digite o valor da fatura no Começo do mês.' : bate ? '✅ Bate certinho com o banco.' : `⚠ Diferença de ${fmtBRL(Math.abs(calc - F.total))} entre a soma e o total do banco: alguma linha do PDF não foi lida. Confira as compras.`}
+          ${(F.pagAnterior||[]).length ? ` O PIX de ${fmtBRL(F.pagAnterior[0].valor)} pagou a <b>fatura anterior</b>, por isso não entra aqui.` : ''}
+          ${Math.abs(difP) >= 0.02 ? ` <br>🔎 As compras no painel somam ${fmtBRL(painel)}, ${difP > 0 ? fmtBRL(difP) + ' a mais' : fmtBRL(-difP) + ' a menos'} que a fatura. Pode ter compra lançada à mão que o banco descreve diferente (ficou duplicada) — confira as marcadas "conferir".` : ''}
+          <br>Pagou alguma coisa <b>depois</b> que a fatura fechou? Lance em 💵 Adiantei no quadro acima.</div>
+        <div class="row-r" style="margin-top:10px"><button class="btn sm primary" data-act="explfat">🖨 Explicação da fatura em PDF</button></div></div>`;
+    }
   }
 
   // 4) Quando a fatura fechar
   h += `<div class="card"><h3 class="card-title">📄 Fatura fechou? Confira com o PDF</h3>
-    <div style="font-size:13.5px;line-height:1.5">Não precisa esperar a fatura para lançar: vá lançando no ⚡ durante o mês. Quando a fatura fechar, envie o PDF e o painel <b>só acrescenta o que faltou</b>. O que você já lançou não entra de novo.</div>
+    <div style="font-size:13.5px;line-height:1.5">Quando a fatura fechar, envie o PDF do banco e o painel organiza tudo: abre o <b>mês em que ela vence</b>, separa as compras por <b>final do cartão</b>, lança os <b>estornos</b>, usa o <b>total oficial</b> da fatura e cria as <b>parcelas futuras</b>. O que já estava lançado não entra de novo.</div>
     <div class="row-r" style="margin-top:10px"><button class="btn sm primary" data-act="pdf" data-c="${escAttr(cartaoAtivo)}" ${dis}>📄 Enviar PDF do ${esc(cartaoAtivo)}</button></div>
     <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:13.5px;line-height:1.5"><b>🗓 Começando agora?</b> Envie a fatura do <b>mês passado</b>: o painel traz só as <b>parcelas que continuam</b> (ex.: 5/10 → lança 6/10 até 10/10) e já acerta o dia de fechamento e vencimento do cartão. Antes de lançar, você confere a lista.</div>
     <div class="row-r" style="margin-top:8px"><button class="btn sm" data-act="pdfant" data-c="${escAttr(cartaoAtivo)}" ${dis}>🗓 Começar pela fatura do mês passado</button></div></div>`;
@@ -2120,6 +2225,87 @@ function catTotais(d){
     const c = categoriaDe(i.descricao); tot[c] = (tot[c]||0) + v; }));
   return tot;
 }
+// 📄 Explicação da fatura do banco, em PDF
+function htmlExplicacaoFatura(card, d){
+  d = d || dados; const F = (d.fatPdf||{})[card]; if (!F) return '';
+  const R = v => fmtBRL(v), E = esc, fins = Object.keys(F.compras||{}).sort((a,b) => (a === '?') - (b === '?') || finaisDe(card).indexOf(a) - finaisDe(card).indexOf(b));
+  const nomeF = k => k === '?' ? 'Compras' : `NR. ${k}${finaisDe(card).indexOf(k) === 0 ? ' · principal' : ' · adicional'}`;
+  const comp = fins.reduce((s,k)=>s+F.compras[k],0), est = (F.estornos||[]).reduce((s,c)=>s+c.valor,0), pa = (F.pagAntes||[]).reduce((s,c)=>s+c.valor,0), pant = (F.pagAnterior||[]).reduce((s,c)=>s+c.valor,0);
+  const calc = Math.round((comp - est - pa) * 100) / 100, total = F.total != null ? F.total : calc, bate = Math.abs(calc - total) < 0.02;
+  const adi = ajFatLista(card, d).filter(a => a.tipo === 'adiant'), adt = adi.reduce((s,a)=>s+(Number(a.valor)||0),0), falta = Math.max(0, total - adt);
+  const dm = iso => iso ? fmtData(iso).slice(0,5) : '';
+  const tab = (cab, linhas, rodape) => `<table><thead><tr>${cab.map((c,i) => `<th class="${i === cab.length-1 ? 'n' : ''}">${c}</th>`).join('')}</tr></thead><tbody>${linhas.join('')}</tbody>${rodape ? `<tfoot><tr>${rodape}</tr></tfoot>` : ''}</table>`;
+  const venc = F.venc ? fmtData(F.venc) : labelMes(mesAtivo);
+  const credLin = [
+    ...(F.estornos||[]).map(c => `<tr><td>${dm(c.data)}</td><td>${E(c.desc)}${c.final ? ` <span class="tag">final ${E(c.final)}</span>` : ''}</td><td>↩ Estorno</td><td class="ok">Sim, diminui a fatura</td><td class="n">−${R(c.valor)}</td></tr>`),
+    ...(F.pagAntes||[]).map(c => `<tr><td>${dm(c.data)}</td><td>${E(c.desc)}</td><td>💵 Adiantamento (antes do fechamento)</td><td class="ok">Sim, já descontado</td><td class="n">−${R(c.valor)}</td></tr>`),
+    ...(F.pagAnterior||[]).map(c => `<tr><td>${dm(c.data)}</td><td>${E(c.desc)}</td><td>Pagamento da fatura anterior</td><td class="no">Não. Só quitou a fatura passada</td><td class="n">${R(c.valor)}</td></tr>`)];
+  const porFinal = fins.map(k => { const its = (F.itensPdf||[]).filter(i => (i.f || '?') === k);
+    return `<h3>💳 ${E(nomeF(k))}</h3>` + tab(['Data','Descrição','Parcela','Valor'], its.map(i => `<tr><td>${dm(i.d)}</td><td>${E(i.desc)}</td><td>${E(i.p)}</td><td class="n">${R(i.v)}</td></tr>`), `<td colspan="3">Subtotal ${E(nomeF(k))}</td><td class="n">${R(F.compras[k])}</td>`); }).join('');
+  return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>Explicação da fatura · ${E(card)} · ${venc}</title>
+<style>
+  @page{ size:A4; margin:12mm; }
+  *{ box-sizing:border-box; } body{ font-family:Arial,Helvetica,sans-serif; color:#1a1a1a; margin:0; font-size:12px; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  .cab{ background:#111; color:#fff; padding:16px 20px; display:flex; justify-content:space-between; align-items:center; }
+  .cab .logo{ font-weight:800; font-size:15px; letter-spacing:1px; border:2px solid #fff; padding:6px 10px; }
+  .cab h1{ margin:0; font-size:18px; } .cab .sub{ font-size:12px; opacity:.85; margin-top:3px; text-align:right; }
+  .linha{ height:4px; background:#d0021b; margin-bottom:14px; }
+  h2{ font-size:14px; margin:18px 0 8px; padding-bottom:4px; border-bottom:2px solid #d0021b; } h3{ font-size:12.5px; margin:12px 0 6px; }
+  table{ width:100%; border-collapse:collapse; margin-bottom:6px; } th{ background:#111; color:#fff; text-align:left; padding:6px 8px; font-size:11px; }
+  td{ padding:5px 8px; border-bottom:1px solid #e3e3e3; } .n{ text-align:right; white-space:nowrap; } tfoot td{ font-weight:700; background:#f3f3f3; }
+  .tot{ border:2px solid #d0021b; padding:12px 16px; display:flex; gap:24px; justify-content:space-between; flex-wrap:wrap; margin:6px 0 4px; }
+  .tot div{ min-width:150px; } .tot small{ display:block; color:#555; font-size:11px; } .tot b{ font-size:17px; } .tot .fim b{ color:#d0021b; font-size:20px; }
+  .ok{ color:#1e7d4f; font-weight:600; } .no{ color:#d0021b; font-weight:600; } .tag{ font-size:10px; background:#eee; padding:1px 5px; border-radius:3px; }
+  .conta td{ font-size:13px; } .conta .res td{ font-weight:700; border-top:2px solid #111; font-size:14px; }
+  .nota{ background:#f6f6f6; border-left:4px solid #d0021b; padding:8px 12px; margin:6px 0; line-height:1.5; }
+  .acoes{ text-align:center; margin:14px; } .acoes button{ background:#111; color:#fff; border:0; padding:10px 18px; font-size:14px; cursor:pointer; } @media print{ .acoes{ display:none; } }
+  .rod{ margin-top:18px; font-size:10px; color:#777; text-align:center; }
+</style></head><body>
+<div class="acoes"><button onclick="window.print()">🖨️ Salvar como PDF</button></div>
+<div class="cab"><div class="logo">MN</div><div><h1>Explicação da fatura · ${E(card)}</h1><div class="sub">Vencimento ${venc} · Mirthes Nobre · Controle Financeiro</div></div></div>
+<div class="linha"></div>
+
+<h2>1. Resumo</h2>
+<div class="tot"><div><small>Total da fatura (banco)</small><b>${R(total)}</b></div>${adt ? `<div><small>Pago depois do fechamento</small><b>−${R(adt)}</b></div>` : ''}<div class="fim"><small>👉 Falta pagar até ${venc}</small><b>${R(falta)}</b></div></div>
+${adt ? `<div class="nota">O valor da fatura <b>não muda</b> (${R(total)}), porque o boleto foi gerado no fechamento. O que você pagou depois (${adi.map(a => `${R(a.valor)}${a.obs ? ' · ' + E(a.obs) : ''}`).join('; ')}) abate o que falta. Confirme o restante no app do banco antes de pagar.</div>` : ''}
+
+<h2>2. Compras de cada cartão</h2>
+${(() => { const eF = k => (F.estornos||[]).filter(c => (c.final||'?') === k).reduce((x,c)=>x+c.valor,0);
+  return tab(['Cartão','Compras','Estornos','Subtotal (app do banco)'], fins.map(k => `<tr><td>💳 ${E(nomeF(k))}</td><td class="n">${R(F.compras[k])}</td><td class="n">${eF(k) ? '−' + R(eF(k)) : '—'}</td><td class="n"><b>${R(F.compras[k] - eF(k))}</b></td></tr>`), `<td>Total</td><td class="n">${R(comp)}</td><td class="n">${est ? '−' + R(est) : '—'}</td><td class="n">${R(comp - est)}</td>`); })()}
+<div class="nota">No <b>PDF</b> do banco, o valor ao lado de cada final soma <b>só as compras</b>. No <b>app</b> do banco, o "Subtotal" de cada cartão já tira os estornos daquele cartão. Os dois estão certos, só contam de jeitos diferentes. Os pagamentos (PIX) não entram em nenhum dos dois.</div>
+
+<h2>3. O que foi abatido (e o que não foi)</h2>
+${credLin.length ? tab(['Data','Linha na fatura','O que é','Abate esta fatura?','Valor'], credLin) : '<div class="nota">Nenhum estorno ou pagamento nesta fatura.</div>'}
+
+<h2>4. A conta que fecha</h2>
+<table class="conta"><tbody>
+<tr><td>Compras (${fins.map(nomeF).join(' + ')})</td><td class="n">${R(comp)}</td></tr>
+${est ? `<tr><td>(−) Estornos</td><td class="n">−${R(est)}</td></tr>` : ''}
+${pa ? `<tr><td>(−) Adiantamentos antes do fechamento</td><td class="n">−${R(pa)}</td></tr>` : ''}
+<tr class="res"><td>= Total da fatura</td><td class="n">${R(calc)} ${bate ? '<span class="ok">✅ bate com o banco</span>' : `<span class="no">⚠ banco: ${R(total)}</span>`}</td></tr>
+</tbody></table>
+
+<h2>5. Os números "estranhos" da fatura</h2>
+<table><thead><tr><th>Onde aparece</th><th>O que é</th><th class="n">Valor</th></tr></thead><tbody>
+${F.anterior != null ? `<tr><td>Saldo da fatura anterior</td><td>A fatura do mês passado.${pant ? ' Já foi paga pelo PIX da tabela 3.' : ''}</td><td class="n">${R(F.anterior)}</td></tr>` : ''}
+${(est + pa + pant) ? `<tr><td>Pagamentos/Créditos (−)</td><td>Soma de todos os créditos: ${[pant ? 'pagamento da fatura anterior ' + R(pant) : '', pa ? 'adiantamentos ' + R(pa) : '', est ? 'estornos ' + R(est) : ''].filter(Boolean).join(' + ')}</td><td class="n">${R(est + pa + pant)}</td></tr>` : ''}
+${pant ? `<tr><td>Total Nacional</td><td>O banco somou <b>tudo da lista</b>, inclusive o pagamento da fatura anterior. Por isso pode dar negativo. <b>Ignore.</b></td><td class="n">${R(comp - est - pa - pant)}</td></tr>` : ''}
+<tr><td>Pagamento total / Total desta fatura</td><td><b>Este é o valor que vale.</b></td><td class="n">${R(total)}</td></tr>
+</tbody></table>
+
+<h2>6. Compras da fatura, por cartão</h2>
+${porFinal}
+
+<div class="rod">Gerado pelo painel em ${new Date().toLocaleString('pt-BR')} a partir do PDF da fatura do banco.</div>
+<script>setTimeout(function(){ try{ window.print(); }catch(e){} }, 700);<\/script>
+</body></html>`;
+}
+function abrirExplicacaoFatura(card){
+  const html = htmlExplicacaoFatura(card); if (!html){ toast('Envie o PDF da fatura primeiro.'); return; }
+  const w = window.open('', '_blank'); if (!w){ toast('O navegador bloqueou a janela. Permita pop-ups e tente de novo.'); return; }
+  w.document.open(); w.document.write(html); w.document.close();
+}
+let excluindoCartao = null;
 async function gerarResumoPDF(){
   const w = window.open('', '_blank');
   if (!w){ toast('O navegador bloqueou a janela do resumo. Permita pop-ups e tente de novo.'); return; }
@@ -2467,12 +2653,18 @@ function parseLinhasFatura(linhasBrutas, anoRef, mesRef){
   const linhas = mesclarLinhasQuebradas(linhasBrutas);
   const regexInicio = /^(\d{2}\s*(?:JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)|\d{2}\/\d{2}(?:\/\d{1,4})?)\s+(.+?)\s*(?:(\d{1,2}\/\d{1,2}))?\s*([-−]?)\s*(?:R\$\s*)?([\d.]+,\d{2})$/i;
   const regexDataNoMeio = /^(.*?)\s+(\d{2}\s*(?:JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)|\d{2}\/\d{2}(?:\/\d{1,4})?)\s+(.*?)\s*(?:(\d{1,2}\/\d{1,2}))?\s*([-−]?)\s*(?:R\$\s*)?([\d.]+,\d{2})$/i;
-  const itens = [];
-  const novo = (data, descricao, parcela, valor) => ({ id: uid(), data, descricao, parcela, valor, terceiro:'', terceiroPago:false, pendente:true, origem:'pdf' });
+  const itens = [], creditos = [];
+  let finalAtual = '';
+  const novo = (data, descricao, parcela, valor) => ({ id: uid(), data, descricao, parcela, valor, terceiro:'', terceiroPago:false, pendente:true, origem:'pdf', final: finalAtual });
   for (const linha of linhas){
+    // cabeçalho do cartão na fatura: "NOME - NR.2128: R$ 3.381,77" / "Final 2128"
+    const mf = linha.match(/\bNR\.?\s*(\d{4})\b/i) || linha.match(/(?:^|\s)(?:CART[AÃ]O\s+)?FINAL\s*(\d{4})\b/i);
+    if (mf && !/^\d{2}[\/\s]/.test(linha.trim())){ finalAtual = mf[1]; continue; }
     let m = linha.match(regexInicio);
     if (m){
-      const valor = parseValorBR((m[4]||'') + m[5]); if (valor <= 0) continue;
+      const valor = parseValorBR((m[4]||'') + m[5]);
+      if (valor < 0){ creditos.push({ data: parseDataFatura(m[1].toUpperCase().replace(/\s+/g,' ').trim(), anoRef, mesRef), desc: m[2].replace(/R\$\s*$/i,'').trim(), valor: -valor, final: finalAtual }); continue; }
+      if (valor === 0) continue;
       let desc = m[2].replace(/R\$\s*$/i,'').trim(), parc = m[3] || '';
       if (!parc){ const x = extrairParcelaDesc(desc); if (x.atual && x.total){ parc = `${x.atual}/${x.total}`; desc = x.desc; } }
       itens.push(novo(parseDataFatura(m[1].toUpperCase().replace(/\s+/g,' ').trim(), anoRef, mesRef), desc, parc, valor));
@@ -2482,10 +2674,16 @@ function parseLinhasFatura(linhasBrutas, anoRef, mesRef){
     if (m2){
       const data = parseDataFatura(m2[2].toUpperCase().replace(/\s+/g,' ').trim(), anoRef, mesRef);
       const valor = parseValorBR((m2[5]||'') + m2[6]);
+      if (valor < 0){ creditos.push({ data, desc: String(m2[3]||'').replace(/R\$\s*$/i,'').trim(), valor: -valor, final: finalAtual }); continue; }
       if (!data || valor <= 0) continue;
-      itens.push(novo(data, `${m2[1]} ${m2[3]}`.replace(/\s+/g,' ').replace(/R\$\s*$/i,'').trim(), m2[4] || '', valor));
+      // em faturas de duas colunas (ex.: Porto Seguro) o texto da coluna da esquerda vem grudado antes da data: descarta
+      const pre = /\d,\d{2}|%|:|\(|\)|lembre|RESUMO|TOTAL|SALDO|ENCARGOS|\bIOF\b|\bCET\b|DESPESAS|SAQUE|ROTATIVO|PARCELAMENTO/i.test(m2[1]) || m2[1].length > 30 ? '' : m2[1];
+      let desc2 = `${pre} ${m2[3]}`.replace(/\s+/g,' ').replace(/R\$\s*$/i,'').trim(), parc2 = m2[4] || '';
+      if (!parc2){ const x = extrairParcelaDesc(desc2); if (x.atual && x.total){ parc2 = `${x.atual}/${x.total}`; desc2 = x.desc; } }
+      itens.push(novo(data, desc2, parc2, valor));
     }
   }
+  itens.creditos = creditos;
   return itens;
 }
 // =====================================================================
@@ -2504,13 +2702,34 @@ const MES_NUM = { JAN:1, FEV:2, MAR:3, ABR:4, MAI:5, JUN:6, JUL:7, AGO:8, SET:9,
 // Datas da fatura: vencimento (dia e mês) e dia de fechamento
 function detectarDatasFatura(texto){
   const t = texto.replace(/\s+/g,' ').toUpperCase(), r = {};
-  let m = t.match(/VENCE(?: EM)?:? (\d{2})\/(\d{2})\/(\d{4})/) || t.match(/DATA DE VENCIMENTO:? (\d{2})\/(\d{2})\/(\d{4})/);
+  let m = t.match(/VENCE(?: EM)?:? (\d{2})\/(\d{2})\/(\d{4})/) || t.match(/DATA DE VENCIMENTO:? (\d{2})\/(\d{2})\/(\d{4})/) || t.match(/VENCIMENTO:? (?:[\d*]+ ){0,5}(\d{2})\/(\d{2})\/(\d{4})/);
   if (m){ r.vencDia = +m[1]; r.vencChave = `${m[3]}-${m[2]}`; }
   else if ((m = t.match(/VENCIMENTO:? (\d{1,2}) (JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ) (\d{4})/))){ r.vencDia = +m[1]; r.vencChave = `${m[3]}-${String(MES_NUM[m[2]]).padStart(2,'0')}`; }
   m = t.match(/FECHAMENTO DA PR[OÓ]XIMA FATURA:? (\d{2})\/(\d{2})/) || t.match(/FECHAMENTO DA PR[OÓ]XIMA FATURA:? (\d{1,2}) (?:JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)/)
     || t.match(/PER[IÍ]ODO VIGENTE:? \d{1,2} [A-Z]{3} A (\d{1,2}) [A-Z]{3}/);
   if (m) r.fechDia = +m[1];
   return r;
+}
+// total oficial da fatura e saldo da fatura anterior
+function detectarTotaisFatura(texto){
+  const t = texto.replace(/\s+/g,' ').toUpperCase(), r = {}, num = x => parseValorBR(x);
+  let m = t.match(/TOTAL DESTA FATURA:? R?\$? ?([\d.]+,\d{2})/) || t.match(/VALOR DA FATURA [ÉE]:? R?\$? ?([\d.]+,\d{2})/) || t.match(/TOTAL DA FATURA:? R?\$? ?([\d.]+,\d{2})/) || t.match(/TOTAL A PAGAR:? R?\$? ?([\d.]+,\d{2})/) || t.match(/VALOR TOTAL:? R?\$? ?([\d.]+,\d{2})/);
+  if (m) r.total = num(m[1]);
+  m = t.match(/SALDO DA FATURA ANTERIOR:? R?\$? ?([\d.]+,\d{2})/) || t.match(/TOTAL DA FATURA ANTERIOR:? R?\$? ?([\d.]+,\d{2})/) || t.match(/FATURA ANTERIOR:? R?\$? ?([\d.]+,\d{2})/);
+  if (m) r.anterior = num(m[1]);
+  return r;
+}
+async function irParaMesFatura(chave, card){
+  await salvarDados();
+  if (!mesesDisponiveis.includes(chave)){
+    let d = await carregarDados(chave);
+    if (!d){ d = estruturaBaseDeMes(dados); await window.storage.set(chaveMes(chave), JSON.stringify(d), false); }
+    mesesDisponiveis.push(chave); mesesDisponiveis.sort(); await salvarIndice(); popularSeletorMes();
+  }
+  await abrirMes(chave);
+  if ($('selMes')) $('selMes').value = chave;
+  if (dados.cartoes[card] === undefined) dados.cartoes[card] = [];
+  cartaoAtivo = card;
 }
 let antEstado = null; // { card, itens:[...], datas, inicio }
 function lerPdfAnterior(file){
@@ -2530,7 +2749,7 @@ function lerPdfAnterior(file){
         else p = extrairParcelaDesc(b.descricao);
         if (!p.atual) return;                       // à vista: não continua
         if (p.total && p.atual >= p.total) return;  // última parcela: acabou
-        itens.push({ k: uid(), data: b.data, desc: p.desc || b.descricao, atual: p.atual, total: p.total || 0, valor: b.valor, marcado: true, jaTem: false });
+        itens.push({ k: uid(), data: b.data, desc: p.desc || b.descricao, atual: p.atual, total: p.total || 0, valor: b.valor, marcado: true, jaTem: false, final: b.final || '' });
       });
       antEstado = { card: cartaoAtivo, itens, datas, inicio: datas.vencChave ? proximoMes(datas.vencChave) : mesAtivo, usarDatas: !!(datas.fechDia || datas.vencDia) };
       await conferirJaLancadas();
@@ -2589,7 +2808,7 @@ async function lancarParcelasAnteriores(){
     for (let k = it.atual + 1; k <= it.total; k++){
       const d = await pegar(ch), parc = `${k}/${it.total}`;
       const existe = d.cartoes[E.card].some(x => Math.abs((Number(x.valor)||0) - it.valor) <= 0.10 && normParc(x.parcela) === parc);
-      if (!existe){ d.cartoes[E.card].push({ id: uid(), data: it.data, descricao: it.desc, parcela: parc, valor: it.valor, terceiro:'', terceiroPago:false, pendente:false, origem:'parcela-auto', parcelaGrupoId: grupo }); parcelasCriadas++; }
+      if (!existe){ d.cartoes[E.card].push({ id: uid(), data: it.data, descricao: it.desc, parcela: parc, valor: it.valor, terceiro:'', terceiroPago:false, final: it.final || '', pendente:false, origem:'parcela-auto', parcelaGrupoId: grupo }); parcelasCriadas++; }
       ch = proximoMes(ch);
     }
   }
@@ -2618,30 +2837,81 @@ function lerPdfFatura(file){
   const reader = new FileReader();
   reader.onload = async (e) => {
     try{
-      const linhas = await extrairLinhasPdf(e.target.result);
+      const linhas = await extrairLinhasPdf(e.target.result), textoPdf = linhas.join(' ');
+      const datasF = detectarDatasFatura(textoPdf), totF = detectarTotaisFatura(textoPdf), cardPdf = cartaoAtivo, logPend = [];
+      const logS = t => logPend.push(t);
+      // a fatura entra no mês em que ela vence
+      if (datasF.vencChave && datasF.vencChave !== mesAtivo){
+        if (!confirm(`Esta fatura do ${cardPdf} vence em ${String(datasF.vencDia).padStart(2,'0')}/${datasF.vencChave.slice(5)}/${datasF.vencChave.slice(0,4)}.\n\nVou abrir ${labelMes(datasF.vencChave)} e organizar a fatura lá. OK?`)) return;
+        await irParaMesFatura(datasF.vencChave, cardPdf);
+      }
+      if (datasF.vencDia && !plano.vencCartao[cartaoAtivo]){ plano.vencCartao[cartaoAtivo] = datasF.vencDia; await salvarPlano(); }
       const itens = parseLinhasFatura(linhas, Number(mesAtivo.split('-')[0]), Number(mesAtivo.split('-')[1]));
+      const creditosPdf = itens.creditos || [];
+      // resumo oficial da fatura (para conferência)
+      { const porFinal = {}; itens.forEach(i => { const k = i.final || '?'; porFinal[k] = Math.round(((porFinal[k]||0) + i.valor) * 100) / 100; });
+        const ehPag = c => /PAGAMENTO|PAGTO|\bPIX\b|BOLETO|D[EÉ]BITO AUTOM|PAG FATURA|PGTO/i.test(c.desc);
+        const pagAnt = creditosPdf.filter(c => ehPag(c) && totF.anterior && Math.abs(c.valor - totF.anterior) < 0.01);
+        const pagAntes = creditosPdf.filter(c => ehPag(c) && !pagAnt.includes(c)), estornos = creditosPdf.filter(c => !ehPag(c));
+        dados.fatPdf = dados.fatPdf || {};
+        dados.fatPdf[cartaoAtivo] = { em: hojeISO(), total: totF.total ?? null, anterior: totF.anterior ?? null, venc: datasF.vencChave ? `${datasF.vencChave}-${String(datasF.vencDia||1).padStart(2,'0')}` : '',
+          compras: porFinal, estornos, pagAntes, pagAnterior: pagAnt,
+          itensPdf: itens.map(i => ({ d: i.data || '', desc: i.descricao, p: normParc(i.parcela) || '', v: i.valor, f: i.final || '' })) };
+        if (totF.total !== undefined){ const antes = dados.faturaValor[cartaoAtivo]; dados.faturaValor[cartaoAtivo] = totF.total; if (antes !== totF.total) logS(`💰 Valor da fatura definido pelo PDF: <b>${fmtBRL(totF.total)}</b>${antes !== undefined && antes !== '' ? ` (antes: ${fmtBRL(antes)})` : ' (antes era a soma das compras do painel)'}`); }
+        // estornos e pagamentos antes do fechamento: entram no quadro do cartão (sem duplicar se mandar o PDF de novo)
+        dados.ajFat = dados.ajFat || {}; const lst = dados.ajFat[cartaoAtivo] = dados.ajFat[cartaoAtivo] || [];
+        const jaTem = (tipo, c) => lst.some(a => a.tipo === tipo && Math.abs(a.valor - c.valor) < 0.01 && (tipo === 'pagoAntes' || (a.final||'') === (c.final||'')) && (a.dataOp||'') === (c.data||''));
+        estornos.forEach(c => { if (!jaTem('estorno', c)) logS(`↩ Estorno lançado: ${esc(c.desc)} ${c.final ? '(final ' + c.final + ') ' : ''}<b>−${fmtBRL(c.valor)}</b>`); });
+        pagAntes.forEach(c => { if (!jaTem('pagoAntes', c)) logS(`✔ Pagamento antes do fechamento registrado (só informativo, já está no total): ${esc(c.desc)} <b>${fmtBRL(c.valor)}</b>`); });
+        estornos.forEach(c => { if (!jaTem('estorno', c)) lst.push({ id: uid(), tipo:'estorno', valor: c.valor, data: hojeISO(), dataOp: c.data || '', obs: c.desc + ' (fatura)', final: c.final || '', origem:'pdf' }); });
+        pagAntes.forEach(c => { if (!jaTem('pagoAntes', c)) lst.push({ id: uid(), tipo:'pagoAntes', valor: c.valor, data: hojeISO(), dataOp: c.data || '', obs: c.desc + ' (fatura)', final:'', origem:'pdf' }); });
+        if (!lst.length) delete dados.ajFat[cartaoAtivo];
+        autoSave();
+      }
       if (!itens.length){ toast('❌ Não reconheci compras nesse PDF. Lance pelo "＋ compra".'); return; }
       // compras já lançadas à mão (aba Carro ou "Incluir compra") não entram de novo
-      const existentes = (dados.cartoes[cartaoAtivo]||[]).filter(i => ['manual','carro','parcela-auto'].includes(i.origem));
+      const existentes = (dados.cartoes[cartaoAtivo]||[]).filter(i => ['manual','carro','parcela-auto','pdf'].includes(i.origem));
       const usados = new Set(), dia = iso => iso ? new Date(iso + 'T12:00:00').getTime() / 864e5 : null;
-      const ehCarroCard = cartaoAtivo === plano.carro.cartao;
+      const ehCarroCard = cartaoAtivo === plano.carro.cartao, finalAtrib = [];
+      // finais encontrados na fatura entram na lista do cartão
+      { const achados = [...new Set(itens.map(i => i.final).filter(Boolean))]; if (achados.length){ plano.finaisCartao = plano.finaisCartao || {}; const l = plano.finaisCartao[cartaoAtivo] || []; achados.forEach(f => { if (!l.includes(f)) l.push(f); }); plano.finaisCartao[cartaoAtivo] = l; await salvarPlano(); } }
       const novos = itens.filter(n => {
         const np = normParc(n.parcela);
         const par = existentes.find(e => !usados.has(e.id) && (
           (np && normParc(e.parcela) === np && Math.abs((Number(e.valor)||0) - n.valor) <= 0.10) ||
           (Math.abs((Number(e.valor)||0) - n.valor) < 0.01 && e.origem !== 'parcela-auto' && !np && (!e.data || !n.data || Math.abs(dia(e.data) - dia(n.data)) <= 5))));
-        if (par){ usados.add(par.id); return false; }
+        if (par){ usados.add(par.id); if (n.final && !par.final){ par.final = n.final; par.finalAuto = true; finalAtrib.push(par); } return false; }
+        // compra dividida entre pessoas (ex.: passagens de 4 pessoas = 1 linha no banco): soma das parcelas iguais
+        if (np){
+          const cand = existentes.filter(e => !usados.has(e.id) && normParc(e.parcela) === np), alvo = n.valor; let achou = null;
+          const rec = (i, soma, sel) => { if (achou) return; if (sel.length >= 2 && Math.abs(soma - alvo) <= 0.10){ achou = sel.slice(); return; }
+            if (i >= cand.length || sel.length >= 6 || soma > alvo + 0.10) return; sel.push(cand[i]); rec(i+1, soma + (Number(cand[i].valor)||0), sel); sel.pop(); rec(i+1, soma, sel); };
+          if (cand.length >= 2 && cand.length <= 14) rec(0, 0, []);
+          if (achou){ achou.forEach(e => { usados.add(e.id); if (n.final && !e.final){ e.final = n.final; e.finalAuto = true; finalAtrib.push(e); } }); return false; }
+        }
+        // mesma compra com a parcela anotada diferente (ex.: 1/1 no painel e 18/18 no banco): valor exato
+        { const pv = existentes.find(e => !usados.has(e.id) && e.origem !== 'parcela-auto' && Math.abs((Number(e.valor)||0) - n.valor) < 0.01);
+          if (pv){ usados.add(pv.id); if (n.final && !pv.final){ pv.final = n.final; pv.finalAuto = true; finalAtrib.push(pv); } return false; } }
         if (ehCarroCard) n.tipo = tipoAuto(n.descricao);
         return true;
       });
       const repetidas = itens.length - novos.length;
+      if (finalAtrib.length) logS(`💳 ${finalAtrib.length} compra(s) que você já tinha lançado receberam o final do cartão pela fatura: ${finalAtrib.map(x => `${esc(x.descricao)} → ${x.final}`).join(' · ')}`);
+      if (novos.length) logS(`🆕 ${novos.length} compra(s) da fatura <b>não estavam no painel</b> e foram lançadas (marcadas "conferir"): ${novos.map(x => `${esc(x.descricao)} ${fmtBRL(x.valor)}${x.final ? ' (' + x.final + ')' : ''}`).join(' · ')}`);
+      if (repetidas) logS(`✓ ${repetidas} compra(s) da fatura já estavam no painel e não foram duplicadas.`);
+      dados.logSistema = dados.logSistema || [];
+      if (logPend.length) dados.logSistema.unshift({ id: uid(), em: new Date().toISOString(), card: cartaoAtivo, itens: logPend.slice() });
+      for (const x of finalAtrib) await propagarFinal(x, cartaoAtivo);
+      if (finalAtrib.length){ autoSave(); toast(`💳 ${finalAtrib.length} compra(s) já lançada(s) receberam o final do cartão pela fatura.`); }
       itens.length = 0; itens.push(...novos);
-      if (!itens.length){ toast(`✅ Todas as ${repetidas} compra(s) dessa fatura já estavam lançadas. Nada foi duplicado.`); return; }
+      if (!itens.length){ renderTudo(); toast(`✅ Todas as ${repetidas} compra(s) dessa fatura já estavam lançadas. Nada foi duplicado.${finalAtrib.length ? ` ${finalAtrib.length} receberam o final do cartão.` : ''}`); return; }
       const base = (dados.cartoes[cartaoAtivo]||[]).length;
       dados.cartoes[cartaoAtivo] = (dados.cartoes[cartaoAtivo]||[]).concat(itens);
       autoSave();
       let parcelas = 0;
       for (let i=0; i<itens.length; i++){ const r = await propagarParcelas(base + i); if (r && !r.jaFeito) parcelas += (r.faltam||0); }
+      if (parcelas && dados.logSistema[0]) dados.logSistema[0].itens.push(`🔁 ${parcelas} parcela(s) futura(s) criadas nos próximos meses.`);
+      autoSave();
       renderTudo();
       toast(`✅ ${itens.length} compra(s) importada(s) para ${cartaoAtivo}. Confira no passo 2.${repetidas ? ` ${repetidas} já estavam lançadas e não foram duplicadas.` : ''}${parcelas ? ` ${parcelas} parcela(s) futura(s) já criada(s).` : ''}`);
     }catch(err){ console.error(err); toast('❌ Não consegui ler esse PDF. Veja se não tem senha.'); }
@@ -2663,6 +2933,7 @@ document.querySelector('main').addEventListener('change', async e => {
   if (t.id === 'inTetoCarro'){ plano.carro.teto = parseValorBR(t.value); await salvarPlano(); return renderTudo(); }
   if (t.id === 'cfPag' || t.id === 'cfParc'){ lerFormCarro(); return renderCarro(); }
   if (ds.dia !== undefined){ const d = acharConta(ds.dia); if (d){ const n = parseInt(t.value,10); d.dia = n >= 1 && n <= 31 ? n : null; if (d.fixo) replicarDespesasFixas(); } return mudou(); }
+  if (ds.finais !== undefined){ plano.finaisCartao = plano.finaisCartao || {}; const l = (t.value.match(/\d{4}/g) || []).filter((x,i,a) => a.indexOf(x) === i); if (l.length) plano.finaisCartao[ds.finais] = l; else delete plano.finaisCartao[ds.finais]; await salvarPlano(); return renderTudo(); }
   if (ds.vfat !== undefined){ const n = parseInt(t.value,10); if (n >= 1 && n <= 31) plano.vencCartao[ds.vfat] = n; else delete plano.vencCartao[ds.vfat]; await salvarPlano(); return renderTudo(); }
   if (ds.vpago !== undefined){ const [tp, ...rest] = ds.vpago.split('|'), id = rest.join('|');
     if (tp === 'conta'){ const d = acharConta(id); if (d) d.pago = t.checked; } else dados.cartaoPago[id] = t.checked; return mudou(); }
@@ -2747,6 +3018,7 @@ document.querySelector('main').addEventListener('change', async e => {
       if (res && res.faltam > 0) toast(`🔁 ${res.faltam} parcela(s) criada(s) até ${labelMes(res.ultimoMes)}.`);
     }
     if ((f === 'valor' || f === 'terceiro') && item.parceladoAuto) sincronizarParcelasFuturas(item);
+    if (f === 'final'){ item.finalAuto = false; await propagarFinal(item, cartaoAtivo); }
     return mudou();
   }
 });
@@ -2823,6 +3095,12 @@ document.querySelector('main').addEventListener('click', async e => {
     case 'okfatura': (dados.cartoes[cartaoAtivo]||[]).forEach(i => { i.ok = true; i.pendente = false; }); mudou(); toast(`✅ Fatura do ${cartaoAtivo} toda marcada como conferida.`); break;
     case 'desokfatura': if (confirm('Desmarcar o OK de todas as compras desta fatura?')){ (dados.cartoes[cartaoAtivo]||[]).forEach(i => { i.ok = false; }); mudou(); } break;
     case 'soconf': soFaltaConferir = !soFaltaConferir; renderFaturas(); break;
+    case 'sosist': soSistema = !soSistema; renderFaturas(); break;
+    case 'explfat': abrirExplicacaoFatura(cartaoAtivo); break;
+    case 'delcard': excluindoCartao = cartaoAtivo; renderFaturas(); setTimeout(() => document.querySelector('[data-act=delcardok]')?.scrollIntoView({ block:'center', behavior:'smooth' }), 30); break;
+    case 'delcardnao': excluindoCartao = null; renderFaturas(); break;
+    case 'delcardok': { const c0 = excluindoCartao; excluindoCartao = null; if (c0) await excluirCartao(c0); break; }
+    case 'logok': { dados.logSistema = (dados.logSistema||[]).filter(l => l.id !== id); mudou(); break; }
     case 'visao': { const keep = ['qaData','qaDesc','qaValor','qaParc'].map(i => [i, $(i)?.value]); fatVisao = b.dataset.v; renderFaturas(); keep.forEach(([i,v]) => { if ($(i) && v !== undefined) $(i).value = v; }); previaCompra(); break; }
     case 'okall': Object.values(dados.cartoes).forEach(l => l.forEach(i => { i.pendente = false; })); mudou(); break;
     case 'del': { const f = acharItem(id); if (f && confirm('Excluir esta compra?')){ dados.cartoes[f.k] = dados.cartoes[f.k].filter(x => x.id !== id); mudou(); } break; }
@@ -2941,11 +3219,20 @@ document.querySelector('main').addEventListener('click', async e => {
     case 'addmanual':
       dados.cartoes[cartaoAtivo].push({ id: uid(), data: hojeISO(), descricao:'Nova compra', parcela:'1/1', valor:0, terceiro:'', terceiroPago:false, pendente:false, origem:'manual' });
       mudou(); break;
+    case 'qafinal': { qaFinalSel[cartaoAtivo] = b.dataset.v;
+      const keep = ['qaData','qaDesc','qaValor','qaParc'].map(i => [i, $(i)?.value]); renderFaturas();
+      keep.forEach(([i,v]) => { if ($(i) && v !== undefined) $(i).value = v; }); previaCompra(); break; }
+    case 'setfinal': { const f = acharItem(id); if (!f) return; f.i.final = b.dataset.v; f.i.finalAuto = false; await propagarFinal(f.i, f.k); mudou(); toast(`💳 ${f.i.descricao} → final ${b.dataset.v}`); break; }
+    case 'setfinaltodas': { const v = b.dataset.v, l = (dados.cartoes[cartaoAtivo]||[]).filter(i => !i.final);
+      if (!l.length || !confirm(`Colocar as ${l.length} compra(s) sem final no cartão final ${v}?`)) return;
+      for (const i of l){ i.final = v; i.finalAuto = false; await propagarFinal(i, cartaoAtivo); } mudou(); toast(`💳 ${l.length} compra(s) → final ${v}`); break; }
     case 'ajadd': {
       const v = parseValorBR($('ajVal')?.value || ''); if (!(v > 0)){ toast('Digite o valor.'); $('ajVal')?.focus(); return; }
-      const tipo = $('ajTipo')?.value === 'desc' ? 'desc' : 'adiant', obs = ($('ajObs')?.value || '').trim();
-      dados.ajFat = dados.ajFat || {}; (dados.ajFat[cartaoAtivo] = dados.ajFat[cartaoAtivo] || []).push({ id: uid(), tipo, valor: v, data: hojeISO(), obs });
-      mudou(); toast(tipo === 'desc' ? `🏷 Desconto de ${fmtBRL(v)} no ${cartaoAtivo}. Falta pagar ${fmtBRL(faltaFatura(cartaoAtivo))}.` : `💵 Adiantamento de ${fmtBRL(v)} no ${cartaoAtivo}. Falta pagar ${fmtBRL(faltaFatura(cartaoAtivo))}.`); break; }
+      const tv = $('ajTipo')?.value, tipo = tv === 'desc' || tv === 'estorno' ? tv : 'adiant', obs = ($('ajObs')?.value || '').trim(), final = $('ajFinal')?.value || '';
+      ajFinalSel = final;
+      dados.ajFat = dados.ajFat || {}; (dados.ajFat[cartaoAtivo] = dados.ajFat[cartaoAtivo] || []).push({ id: uid(), tipo, valor: v, data: hojeISO(), obs, final });
+      mudou(); const nomeT = { desc:'🏷 Desconto', estorno:'↩ Estorno', adiant:'💵 Adiantamento' }[tipo];
+      toast(`${nomeT} de ${fmtBRL(v)} no ${cartaoAtivo}${final ? ' (final ' + final + ')' : ''}. Falta pagar ${fmtBRL(faltaFatura(cartaoAtivo))}.`); break; }
     case 'ajdel': { if (!confirm('Excluir este lançamento?')) return; dados.ajFat[cartaoAtivo] = ajFatLista(cartaoAtivo).filter(a => a.id !== id); if (!dados.ajFat[cartaoAtivo].length) delete dados.ajFat[cartaoAtivo]; mudou(); break; }
     case 'delitem': { const idx = +b.dataset.idx; if (confirm('Excluir esta compra?')){ dados.cartoes[cartaoAtivo].splice(idx,1); mudou(); } break; }
     case 'repar': {
@@ -3154,6 +3441,7 @@ function importarBackup(){
       const obj = JSON.parse(await inp.files[0].text()), ks = Object.keys(obj);
       if (!ks.length || !ks.includes('meses-indice')) return alert('Este arquivo não parece um backup do painel.');
       if (!confirm('Restaurar ' + ks.length + ' itens? Itens com o mesmo nome serão substituídos.')) return;
+      window.__restaurando = true; try{ clearTimeout(saveTimer); }catch(e){}
       for (const k of ks) await window.storage.set(k, String(obj[k]), false);
       location.reload();
     }catch(e){ alert('Erro ao restaurar: ' + e.message); }
@@ -3189,7 +3477,7 @@ async function zerarMes(){
   clearTimeout(saveTimer);
   dados.despesas = dados.despesas.filter(d => d.fixo || d.parcelaGrupoId).map(d => ({ ...d, pago:false }));
   Object.keys(dados.cartoes).forEach(c => { dados.cartoes[c] = []; });
-  dados.cartaoPago = {}; dados.faturaValor = {}; dados.recebTerc = {}; dados.ajFat = {}; dados.inicioOk = {}; dados.entradas = []; dados.trancado = false;
+  dados.cartaoPago = {}; dados.faturaValor = {}; dados.recebTerc = {}; dados.ajFat = {}; dados.fatPdf = {}; dados.logSistema = []; dados.inicioOk = {}; dados.entradas = []; dados.trancado = false;
   dados.carro.itens = dados.carro.itens.filter(i => i.fixo).map(i => ({ ...i, pago:false }));
   await salvarDados(); renderTudo(); toast(`🧹 ${mes} zerado. Ficaram as contas fixas e parceladas.`);
 }
@@ -3255,7 +3543,7 @@ async function init(){
   $('btnSalvarAgora').addEventListener('click', salvarAgora);
   $('btnPdf').addEventListener('click', gerarResumoPDF);
   $('btnTrancar').addEventListener('click', async () => { dados.trancado = !dados.trancado; await salvarDados(); renderTudo(); });
-  window.addEventListener('beforeunload', () => { try{ salvarDados(); }catch(e){} });
+  window.addEventListener('beforeunload', () => { if (window.__restaurando) return; try{ salvarDados(); }catch(e){} });
   renderTudo();
   ativarTab('simples');
 }
