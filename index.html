@@ -612,10 +612,42 @@ function autoSave(){
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async ()=>{ const ok = await salvarDados(); if (ok) flashSave(); else avisoFalhaSalvar(); }, 400);
 }
+// 📁 BACKUP AUTOMÁTICO: toda vez que clicar em 💾 Salvar, grava o backup na pasta escolhida
+const BK_DB = 'fin-backup-pasta';
+function bkDb(){ return new Promise((res, rej) => { const r = indexedDB.open(BK_DB, 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function bkGet(){ try{ const db = await bkDb(); return await new Promise(res => { const t = db.transaction('h').objectStore('h').get('pasta'); t.onsuccess = () => res(t.result || null); t.onerror = () => res(null); }); }catch(e){ return null; } }
+async function bkSet(h){ const db = await bkDb(); await new Promise(res => { const t = db.transaction('h', 'readwrite').objectStore('h').put(h, 'pasta'); t.onsuccess = res; t.onerror = res; }); }
+async function escolherPastaBackup(){
+  if (!window.showDirectoryPicker){ toast('Este navegador não deixa escolher pasta (use Chrome ou Edge no computador). O backup vai para Downloads.'); return; }
+  try{ const h = await window.showDirectoryPicker({ id: 'backup-financeiro', mode: 'readwrite' }); await bkSet(h); plano.pastaBackup = h.name; await salvarPlano();
+    toast(`📁 Pasta escolhida: ${h.name}. Toda vez que clicar em 💾 Salvar, o backup vai para lá.`); await backupAutomatico(true); }
+  catch(e){ if (e && e.name !== 'AbortError') toast('Não consegui usar essa pasta: ' + e.message); }
+}
+async function dadosBackupJSON(){
+  const l = await window.storage.list('', false), out = {};
+  for (const k of l.keys){ try{ const r = await window.storage.get(k, false); out[k] = r.value; }catch(e){} }
+  return JSON.stringify(out);
+}
+async function backupAutomatico(silencioso){
+  const json = await dadosBackupJSON(); if (json === '{}') return false;
+  const nome = 'backup-financeiro-' + hojeISO() + '.json';
+  const h = await bkGet();
+  if (h && h.requestPermission){
+    try{
+      let perm = await h.queryPermission({ mode: 'readwrite' }); if (perm !== 'granted') perm = await h.requestPermission({ mode: 'readwrite' });
+      if (perm === 'granted'){ const f = await h.getFileHandle(nome, { create: true }), w = await f.createWritable(); await w.write(json); await w.close();
+        plano.ultimoBackup = new Date().toISOString(); salvarPlano(); if (!silencioso) toast(`📁 Backup salvo na pasta ${h.name} (${nome}).`); return true; }
+    }catch(e){ console.error(e); }
+  }
+  // sem pasta (ou navegador que não deixa): baixa o arquivo
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json], { type:'application/json' })); a.download = nome; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  plano.ultimoBackup = new Date().toISOString(); salvarPlano(); if (!silencioso) toast(`⬇ Backup baixado (${nome}).${window.showDirectoryPicker ? ' Escolha uma pasta em ⚙ → 📁 Pasta do backup para ele ir direto para lá.' : ''}`); return true;
+}
 async function salvarAgora(){
   clearTimeout(saveTimer);
   const ok = await salvarDados();
   if (ok) flashSave(); else avisoFalhaSalvar();
+  if (ok) await backupAutomatico();
   const btn = $('btnSalvarAgora'), original = '💾 Salvar';
   btn.textContent = ok ? `✅ Salvo às ${new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}` : '❌ NÃO salvou';
   setTimeout(()=>{ btn.textContent = original; }, 1800);
@@ -4047,7 +4079,7 @@ function barraFerramentas(nuvem){
   mini.onclick = () => { bar.classList.toggle('aberta'); mini.textContent = bar.classList.contains('aberta') ? '✕' : '⚙'; };
   bar.appendChild(mini);
   const b = (t, f) => { const x = document.createElement('button'); x.className = 'btn ghost sm'; x.style.background = 'var(--surface)'; x.textContent = t; x.onclick = f; bar.appendChild(x); };
-  b('⬇ Backup', exportarBackup); b('⬆ Restaurar', importarBackup);
+  b('⬇ Backup', exportarBackup); b('⬆ Restaurar', importarBackup); b('📁 Pasta do backup' + (plano.pastaBackup ? ` (${plano.pastaBackup})` : ''), escolherPastaBackup);
   b('🧹 Zerar este mês', zerarMes); b('🗑 Apagar este mês', apagarMes);
   b('⚠ Zerar tudo', zerarTudo);
   b('⚙ Nuvem', async () => { localStorage.removeItem('fin-sb-config'); if (sb) await sb.auth.signOut(); location.reload(); });
