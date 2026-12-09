@@ -2,7 +2,15 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<meta name="theme-color" content="#2a1f47">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Financeiro">
 <title>Mirthes Nobre · Controle Financeiro</title>
 <!-- 📱 ícone na tela inicial do celular -->
 <meta name="theme-color" content="#7c5cbf">
@@ -452,6 +460,7 @@
   <button class="tab-btn" data-tab="metas">🎯 Metas</button>
   <button class="tab-btn" data-tab="guardado">🤝 Guardado</button>
   <button class="tab-btn" data-tab="pessoa" id="tabPessoaBtn">💑 Roberto</button>
+  <button class="tab-btn" data-tab="ano">📊 Ano</button>
 </nav>
 
 <main>
@@ -463,6 +472,7 @@
   <section class="panel" id="panel-metas"><div id="metasBody"></div></section>
   <section class="panel" id="panel-guardado"><div id="guardadoBody"></div></section>
   <section class="panel" id="panel-pessoa"><div id="pessoaBody"></div></section>
+  <section class="panel" id="panel-ano"><div id="anoBody"></div></section>
 </main>
 <input type="file" id="pdfInput" accept=".pdf" style="display:none">
 <input type="file" id="pdfAntInput" accept=".pdf" style="display:none">
@@ -670,7 +680,7 @@ function estruturaBaseDeMes(origem){
     saldos: Object.fromEntries(Object.keys(origem.saldos).map(k=>[k,Number(origem.saldos[k])||0])), saldoAt: origem.saldoAt || null, faturaValor: {}, inicioOk: {}, entradas: [],
     salarios: Object.fromEntries(Object.keys(origem.salarios).map(k=>[k,Number(origem.salarios[k])||0])),
     despesas: origem.despesas.map(d => d.fixo
-      ? { id: uid(), nome: d.nome, valor: d.valor, fixo:true, grupoFixoId: d.grupoFixoId, pago:false, dia: d.dia || null, ...(d.pagoPor || d.perguntarQuem ? { perguntarQuem: true, ultimoQuem: d.pagoPor || d.ultimoQuem } : {}), ...(d.pessoa ? { pessoa: d.pessoa } : {}), ...(d.carro ? { carro: true } : {}) }
+      ? { id: uid(), nome: d.nome, valor: d.valor, fixo:true, grupoFixoId: d.grupoFixoId, pago:false, dia: d.dia || null, ...(d.pagoPor || d.perguntarQuem ? { perguntarQuem: true, ultimoQuem: d.pagoPor || d.ultimoQuem } : {}), ...(d.pessoa ? { pessoa: d.pessoa } : {}), ...(d.carro ? { carro: true } : {}), ...(d.divide ? { divide: { ...d.divide } } : {}) }
       : { id: uid(), nome: d.nome, valor: 0, fixo:false, grupoFixoId:null, pago:false, dia: d.dia || null }),
     reservas: [], // dinheiro dos outros agora fica na aba 🤝 Guardado (vale para todos os meses)
     cartoes: Object.fromEntries(Object.keys(origem.cartoes).map(c => [c, []])),
@@ -1240,7 +1250,7 @@ function renderSimples(){
   const saldoMeu = saldo - desconto, tenho = saldoMeu + vouReceber + recOutros.total, devo = devoMeu + devoOutros, res = tenho - devo;
   const jaEntrou = (dados.entradas||[]).filter(e => e.recebido).reduce((s,e)=>s+(Number(e.valor)||0),0);
   const L = (ic, t, v, extra) => `<div class="dv-l"><span>${ic} ${t}</span><b>${fmtBRL(v)}</b></div>${extra ? `<div class="dv-x">${extra}</div>` : ''}`;
-  let h = `<div class="card dv">
+  let h = bannerFechamento() + `<div class="card dv">
     <div class="dv-col dv-tenho">
       <div class="dv-t">🟢 O que tenho <span class="dv-at">${atualizado ? `saldo de ${diasSem === 0 ? 'hoje' : diasSem === 1 ? 'ontem' : `há ${diasSem} dias`}` : 'coloque o saldo 👇'}</span></div>
       ${contasBanco.map(k => `<div class="dv-l dv-inrow"><span>🏦 ${esc(k)}</span><input class="fc-in dv-input" inputmode="decimal" data-saldo="${escAttr(k)}" value="${Number(dados.saldos[k]) ? fmtNum(dados.saldos[k]) : ''}" placeholder="R$ 0,00" ${dis}></div>`).join('')}
@@ -1313,6 +1323,7 @@ function renderSimples(){
       <span class="muted">· o valor é o de cada parcela · as próximas entram sozinhas nos outros meses</span></div>`}
   </div>`;
 
+  h += blocoReserva();
   h += blocoCalendario(itens.filter(x => x.valor > 0));
 
   // 4) Ajuste e "ver mais"
@@ -1324,6 +1335,7 @@ function renderSimples(){
       <button class="chip-btn" data-act="goto" data-tab="pessoa">💑 ${esc(plano.parceiro || 'Roberto')}</button>
       <button class="chip-btn" data-act="goto" data-tab="carro">🚗 Carro</button>
       <button class="chip-btn" data-act="goto" data-tab="metas">🎯 Metas</button>
+      <button class="chip-btn" data-act="goto" data-tab="ano">📊 Meu ano</button>
       <button class="chip-btn" data-act="spdf">📄 Resumo em PDF</button>
       ${plano.modo === 'completo' ? '<button class="chip-btn on" data-act="modo" data-v="simples">✨ Voltar ao modo simples</button>' : '<button class="chip-btn" data-act="modo" data-v="completo">🧩 Painel completo</button>'}
     </div>
@@ -1373,6 +1385,36 @@ async function campoContaTodosMeses(id, campo, valor){
   for (const ch of mesesDisponiveis){ if (ch === mesAtivo) continue; const m = await carregarDados(ch); if (!m) continue; let mud = false;
     m.despesas.forEach(x => { if (mesma(x) && x[campo] !== valor){ x[campo] = valor; mud = true; } });
     if (mud) await window.storage.set(chaveMes(ch), JSON.stringify(m), false); }
+}
+// ➗ conta dividida com outra pessoa (ex.: celular da mãe, metade com o Pedro)
+async function dividirConta(id, com){
+  const d = acharConta(id); if (!d) return;
+  const grupo = d.grupoFixoId || d.parcelaGrupoId || null, base = nomeBase(d.nome);
+  const mesma = x => grupo ? (x.grupoFixoId === grupo || x.parcelaGrupoId === grupo) : nomeBase(x.nome) === base;
+  const aplica = x => { if (x.divide || x.pago) return false; const tot = Number(x.valor)||0; x.divide = { com, total: tot }; x.valor = r2(tot / 2); return true; };
+  let pulou = false; dados.despesas.filter(mesma).forEach(x => { if (!aplica(x) && x.pago) pulou = true; });
+  for (const ch of mesesDisponiveis){ if (ch <= mesAtivo) continue; const m = await carregarDados(ch); if (!m) continue; let mud = false;
+    m.despesas.forEach(x => { if (mesma(x) && aplica(x)) mud = true; }); if (mud) await window.storage.set(chaveMes(ch), JSON.stringify(m), false); }
+  if (d.parcelaGrupoId && !plano.grupoDividido?.[d.parcelaGrupoId]){ const g = d.parcelaGrupoId;
+    if (plano.grupoTotal?.[g]) plano.grupoTotal[g] = r2(plano.grupoTotal[g] / 2);
+    if (plano.pagosGrupo?.[g]) Object.keys(plano.pagosGrupo[g]).forEach(k => plano.pagosGrupo[g][k] = r2(plano.pagosGrupo[g][k] / 2));
+    plano.grupoDividido = { ...(plano.grupoDividido||{}), [g]: com }; await salvarPlano(); }
+  plano.ultimoPagador = com; await salvarPlano(); pesMenuId = null; outroEditId = null; mudou();
+  toast(`➗ ${nomeBase(d.nome)}: você paga a metade e ${com} a outra metade${pulou ? ' (este mês já estava pago, então vale a partir do próximo)' : ''}.`);
+}
+async function desdividirConta(id){
+  const d = acharConta(id); if (!d) return;
+  const grupo = d.grupoFixoId || d.parcelaGrupoId || null, base = nomeBase(d.nome);
+  const mesma = x => grupo ? (x.grupoFixoId === grupo || x.parcelaGrupoId === grupo) : nomeBase(x.nome) === base;
+  const tira = x => { if (!x.divide || x.pago) return false; x.valor = Number(x.divide.total) || r2((Number(x.valor)||0) * 2); delete x.divide; return true; };
+  dados.despesas.filter(mesma).forEach(tira);
+  for (const ch of mesesDisponiveis){ if (ch <= mesAtivo) continue; const m = await carregarDados(ch); if (!m) continue; let mud = false;
+    m.despesas.forEach(x => { if (mesma(x) && tira(x)) mud = true; }); if (mud) await window.storage.set(chaveMes(ch), JSON.stringify(m), false); }
+  const g = d.parcelaGrupoId; if (g && plano.grupoDividido?.[g]){
+    if (plano.grupoTotal?.[g]) plano.grupoTotal[g] = r2(plano.grupoTotal[g] * 2);
+    if (plano.pagosGrupo?.[g]) Object.keys(plano.pagosGrupo[g]).forEach(k => plano.pagosGrupo[g][k] = r2(plano.pagosGrupo[g][k] * 2));
+    delete plano.grupoDividido[g]; await salvarPlano(); }
+  pesMenuId = null; mudou(); toast(`${nomeBase(d.nome)}: você volta a pagar o valor inteiro.`);
 }
 // ➕ conta nova direto na aba do Roberto
 let pesForm = { tipo: 'parcelado', n: 2, a: 1 };
@@ -1472,16 +1514,18 @@ function renderPessoa(){
   const pct = totMes ? Math.min(100, pagoMes / totMes * 100) : 0;
   const menuBtn = id => dis ? '' : `<button class="x-btn" data-act="pesmenu" data-id="${escAttr(id)}" title="Opções" style="font-size:18px;line-height:1">⋯</button>`;
   const opts = (html) => `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:-2px 0 8px 36px">${html}</div>`;
-  const linha = d => { const p = infoParcela(d), pg = d.pago && !d.pagoPor, sub = [d.dia ? `dia ${d.dia}` : '', p && p.n > 1 ? (p.variavel ? `falta ${fmtBRL(p.resta)} de ${fmtBRL(p.total)}` : `${p.a}/${p.n} · falta ${fmtBRL(p.resta)}`) : '', d.carro ? '🚗' : ''].filter(Boolean).join(' · ');
+  const linha = d => { const p = infoParcela(d), pg = d.pago && !d.pagoPor, sub = [d.dia ? `dia ${d.dia}` : '', p && p.n > 1 ? (p.variavel ? `falta ${fmtBRL(p.resta)} de ${fmtBRL(p.total)}` : `${p.a}/${p.n} · falta ${fmtBRL(p.resta)}`) : '', d.carro ? '🚗' : '', d.divide ? `<span style="color:#8a5a9c">➗ metade · ${esc(d.divide.com)} paga ${fmtBRL(r2((Number(d.divide.total)||0) - (Number(d.valor)||0)))}</span>` : ''].filter(Boolean).join(' · ');
     const barra = p && p.n > 1 ? (() => { const tot = p.total || (Number(d.valor)||0) * p.n, pr = p.variavel ? p.pago : (Number(d.valor)||0) * (p.a - 1 + (d.pago ? 1 : 0)); return `<div style="margin:-6px 0 8px 36px;max-width:420px">${barraProgresso('rb' + d.parcelaGrupoId, pr, tot)}</div>`; })() : '';
     let h2 = `<div class="s-item ${pg ? 'pago' : ''}" style="${d.pagoPor ? 'opacity:.7' : ''}">
       <label class="s-chk">${d.pagoPor ? '<span style="font-size:16px">👤</span>' : `<input type="checkbox" class="fc-chk" data-pago="${d.id}" ${pg ? 'checked' : ''} ${dis} title="Já passei">`}</label>
       <div class="s-nome"><b class="${pg ? 'pago-txt' : ''}">${esc(nomeBase(d.nome).charAt(0) + nomeBase(d.nome).slice(1).toLowerCase())}</b><br><small style="color:${d.pagoPor ? '#2a9d8f' : 'var(--muted)'}">${d.pagoPor ? `${esc(d.pagoPor)} paga este mês` : pg ? '✓ passei' : sub}</small></div>
       ${pg || d.pagoPor || dis ? `<b class="s-val">${fmtBRL(d.valor)}</b>` : `<input class="fc-in s-fv" inputmode="decimal" data-valm="${d.id}" value="${fmtNum(d.valor)}" title="Vai passar outro valor este mês? Troque aqui">`}${menuBtn(d.id)}</div>${barra}`;
     if (!dis && !pg && !d.pagoPor && d.perguntarQuem && !d.quemOk) h2 += opts(`<span style="font-size:13px;color:#a8712c">❓ Quem paga este mês?</span><button class="chip-btn" data-act="quemeu" data-id="${d.id}">Eu</button><button class="chip-btn" data-act="quemoutro" data-id="${d.id}" data-n="${escAttr(d.ultimoQuem || '')}">${esc(d.ultimoQuem || 'Outra pessoa')}</button>`);
-    if (pesMenuId === d.id) h2 += opts(outroEditId === 'P' + d.id
+    if (pesMenuId === d.id) h2 += opts(outroEditId === 'D' + d.id
+      ? `<span style="font-size:13px">➗ Divido com</span><input id="divNomeP" value="${escAttr(plano.ultimoPagador || 'Pedro')}" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);width:130px"><button class="btn sm primary" data-act="divsalvaP" data-id="${d.id}">Metade cada</button><button class="btn sm" data-act="outrocancela">Cancelar</button>`
+      : outroEditId === 'P' + d.id
       ? `<input id="outroNomeP" value="${escAttr(plano.ultimoPagador || 'Pedro')}" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);width:130px"><button class="btn sm primary" data-act="outrosalvaP" data-id="${d.id}">Salvar</button><button class="btn sm" data-act="outrocancela">Cancelar</button>`
-      : `${d.pagoPor ? `<button class="chip-btn" data-act="eupago" data-id="${d.id}">↺ Eu vou pagar</button>` : pg ? '' : `<button class="chip-btn" data-act="outropagaP" data-id="${d.id}">👤 Outra pessoa paga este mês</button>`}<button class="chip-btn" data-act="togcarro" data-id="${d.id}">${d.carro ? '🚗 Tirar do carro' : '🚗 É do carro'}</button><button class="chip-btn" data-act="desvinc" data-id="${d.id}" style="color:#c0392b">✕ Tirar da aba</button>`);
+      : `${d.pagoPor ? `<button class="chip-btn" data-act="eupago" data-id="${d.id}">↺ Eu vou pagar</button>` : pg ? '' : `<button class="chip-btn" data-act="outropagaP" data-id="${d.id}">👤 Outra pessoa paga este mês</button>`}${d.pagoPor ? '' : d.divide ? `<button class="chip-btn" data-act="divtira" data-id="${d.id}">↺ Não divido mais</button>` : `<button class="chip-btn" data-act="divabreP" data-id="${d.id}">➗ Divido com alguém</button>`}<button class="chip-btn" data-act="togcarro" data-id="${d.id}">${d.carro ? '🚗 Tirar do carro' : '🚗 É do carro'}</button><button class="chip-btn" data-act="desvinc" data-id="${d.id}" style="color:#c0392b">✕ Tirar da aba</button>`);
     return h2; };
   const linhaFat = c => { const pago = faturaQuitada(c), v = totalFatura(c), car = (plano.cartoesCarro||[]).includes(c) || plano.carro.cartao === c;
     let h2 = `<div class="s-item ${pago ? 'pago' : ''}">
@@ -1535,6 +1579,147 @@ function renderPessoa(){
       ch = proximoMes(ch); }
     box.innerHTML = linhas.join('') || 'Sem meses lançados.'; })();
 }
+// =====================================================================
+// ✅ FECHAMENTO DO MÊS · 📅 AGENDA (.ics) · 🛟 RESERVA · 📊 RESUMO DO ANO
+// =====================================================================
+let fechTela = false, fechConfirmar = false;
+function pendenciasMes(d){
+  d = d || dados; const out = { faturas: [], contas: [], roberto: 0, outros: 0 };
+  Object.keys(d.cartoes).forEach(c => { const v = totalFatura(c, d); if (v > 0 && !faturaQuitada(c, d)) out.faturas.push({ c, v: faltaFatura(c, d), dia: plano.vencCartao[c] || null }); });
+  d.despesas.filter(x => (Number(x.valor)||0) > 0 && !x.pago && !x.pagoPor).forEach(x => out.contas.push(x));
+  const nome = plano.parceiro || 'Roberto';
+  out.roberto = d.despesas.filter(x => x.pessoa === nome && !x.pago && !x.pagoPor).reduce((s,x)=>s+(Number(x.valor)||0),0)
+    + Object.keys(d.cartoes).filter(c => (plano.cartoesPessoa||{})[c] === nome && !faturaQuitada(c, d)).reduce((s,c)=>s+totalFatura(c, d),0);
+  out.outros = meDevem(d).reduce((s,p)=>s+(p.falta||0),0);
+  out.total = out.faturas.length + out.contas.length;
+  return out;
+}
+function bannerFechamento(){
+  if (dados.fechado) return `<div class="card" style="padding:12px 16px;background:#111;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+    <span>🔒 <b>${labelMes(mesAtivo)}</b> está fechado${dados.fechadoEm ? ` desde ${fmtData(dados.fechadoEm)}` : ''} · só para consulta${dados.reaberturas?.length ? ` · reaberto ${dados.reaberturas.length}x` : ''}</span>
+    <span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" data-act="reabrir" style="background:transparent;color:#fff;border:1px solid #fff6">🔓 Editar mesmo assim</button>${mesesDisponiveis.includes(proximoMes(mesAtivo)) ? `<button class="btn sm" data-act="irprox" style="background:#fff;color:#111;border:0">Ir para ${labelMes(proximoMes(mesAtivo))} →</button>` : ''}</span></div>`;
+  const p = pendenciasMes();
+  return `<div class="card" style="padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border-left:5px solid ${p.total ? '#a8712c' : '#2a9d8f'}">
+    <span>📅 <b>${labelMes(mesAtivo)}</b> · ${p.total ? `<span style="color:#a8712c">${p.total} pendência(s)</span>` : '<span style="color:#2a9d8f">tudo pago ✓</span>'}</span>
+    <span style="display:flex;gap:6px;flex-wrap:wrap"><button class="chip-btn" data-act="ics">📅 Mandar para a agenda</button><button class="btn sm primary" data-act="fechar">✅ Fechar o mês</button></span></div>`;
+}
+function telaFechamento(){
+  const p = pendenciasMes(), prox = proximoMes(mesAtivo), temProx = mesesDisponiveis.includes(prox), ck = dados.fechCheck || {};
+  const item = (ok, t, sub, acao) => `<div style="display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--line)">
+      <span style="font-size:20px;line-height:1">${ok === true ? '✅' : ok === 'info' ? 'ℹ️' : '⏳'}</span>
+      <div style="flex:1"><b>${t}</b>${sub ? `<div class="muted" style="font-size:13px;margin-top:2px">${sub}</div>` : ''}</div>${acao || ''}</div>`;
+  const fat = p.faturas.length ? p.faturas.map(f => `💳 ${esc(f.c)} ${fmtBRL(f.v)}${f.dia ? ` · dia ${f.dia}` : ''}`).join('<br>') : 'Todas pagas.';
+  const con = p.contas.length ? p.contas.slice(0, 8).map(x => `${esc(x.nome)} ${fmtBRL(x.valor)}${x.dia ? ` · dia ${x.dia}` : ''}`).join('<br>') + (p.contas.length > 8 ? `<br>… e mais ${p.contas.length - 8}` : '') : 'Todas pagas.';
+  return `<div style="position:fixed;inset:0;z-index:9000;background:rgba(10,8,20,.55);display:flex;justify-content:center;align-items:flex-start;overflow:auto;padding:30px 14px">
+    <div class="card" style="max-width:640px;width:100%;margin:0">
+      <div style="display:flex;justify-content:space-between;align-items:center"><h3 class="card-title" style="margin:0">✅ Fechar ${labelMes(mesAtivo)}</h3><button class="x-btn" data-act="fecharx" style="font-size:18px">✕</button></div>
+      <div class="muted" style="font-size:13px;margin:4px 0 6px">Confira os passos. Pode fechar a janela e voltar quando quiser: nada aqui é obrigatório até você clicar em fechar.</div>
+      ${item(!p.faturas.length, 'Faturas pagas', fat, p.faturas.length ? '<button class="chip-btn" data-act="goto" data-tab="faturas">ver</button>' : '')}
+      ${item(!p.contas.length, 'Contas pagas', con)}
+      ${item(p.roberto < 0.005, `${esc(plano.parceiro || 'Roberto')} em dia`, p.roberto >= 0.005 ? `Falta passar ${fmtBRL(p.roberto)}.` : 'Tudo passado.', p.roberto >= 0.005 ? '<button class="chip-btn" data-act="goto" data-tab="pessoa">ver</button>' : '')}
+      ${p.outros > 0.005 ? item('info', 'Ainda vão te pagar', `Os outros ainda te devem ${fmtBRL(p.outros)} deste mês. Continue cobrando (o valor fica registrado aqui).`) : ''}
+      ${item(!!ck.saldo, 'Saldo conferido com o app do banco', 'O saldo das contas no painel está igual ao do banco?', `<label style="font-size:13px;white-space:nowrap"><input type="checkbox" data-fck="saldo" ${ck.saldo ? 'checked' : ''}> conferi</label>`)}
+      ${item(temProx, `${labelMes(prox)} aberto`, temProx ? 'As contas fixas e as parcelas já estão lá.' : 'Abra o próximo mês para continuar lançando.', temProx ? '' : '<button class="chip-btn" data-act="abrirprox">abrir</button>')}
+      ${item(!!ck.agenda, 'Vencimentos na agenda', `Baixe os vencimentos de ${labelMes(prox)} e importe no Google Agenda.`, `<button class="chip-btn" data-act="icsprox">📅 baixar</button>`)}
+      ${item(!!ck.backup, 'Backup feito', 'Cópia de segurança do mês.', '<button class="chip-btn" data-act="fbackup">💾 fazer</button>')}
+      ${item('info', 'Resumo em PDF (opcional)', 'Para guardar ou mostrar.', '<button class="chip-btn" data-act="spdf">📄 gerar</button>')}
+      <div style="margin-top:16px;padding:14px;border-radius:12px;background:#111;color:#fff">
+        ${fechConfirmar ? `<b>🔒 Fechar ${labelMes(mesAtivo)}?</b>
+          <div style="font-size:13px;opacity:.85;margin:6px 0 10px">${p.total ? `⚠️ Ainda tem ${p.total} pendência(s). ` : ''}Depois de fechado, o mês fica só para consulta. Se precisar mexer depois, dá para reabrir: o app pede sua permissão e explica o risco.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="fecharok" style="background:#c0392b;color:#fff;border:0">🔒 Sim, fechar</button><button class="btn sm" data-act="fecharnao" style="background:#fff;color:#111;border:0">Ainda não</button></div>`
+        : `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><span>${p.total ? `Faltam ${p.total} pendência(s). Pode esperar a fatura do dia e fechar depois.` : 'Tudo certo para fechar! 🎉'}</span>
+          <button class="btn sm" data-act="fecharpergunta" style="background:#fff;color:#111;border:0;font-weight:800">🔒 Fechar o mês</button></div>`}
+      </div></div></div>`;
+}
+function abrirTelaFechamento(){ fechTela = true; fechConfirmar = false; desenharFechamento(); }
+function desenharFechamento(){ let box = document.getElementById('fechBox'); if (!fechTela){ if (box) box.remove(); return; }
+  if (!box){ box = document.createElement('div'); box.id = 'fechBox'; document.querySelector('main').appendChild(box); } box.innerHTML = telaFechamento(); }
+async function reabrirMesFechado(){
+  const prox = labelMes(proximoMes(mesAtivo));
+  const ok = confirm(`⚠️ Editar ${labelMes(mesAtivo)}, que já está fechado?\n\nRiscos:\n• Se mudar o saldo ou marcar/desmarcar pago, o saldo de ${prox} pode não bater mais (ele foi aberto a partir deste mês).\n• Valores que você já conferiu com o banco e com o Roberto podem mudar.\n• O backup feito no fechamento continua guardado, caso precise voltar.\n\nQuer continuar?`);
+  if (!ok) return;
+  const txt = prompt(`Para confirmar, digite EDITAR.\n\nDepois de corrigir, feche o mês de novo no botão ✅ Fechar o mês.`);
+  if ((txt || '').trim().toUpperCase() !== 'EDITAR'){ toast('Nada mudou: o mês continua fechado.'); return; }
+  dados.reaberturas = [...(dados.reaberturas||[]), hojeISO()];
+  dados.fechado = false; dados.trancado = false; await salvarDados(); renderTudo();
+  toast(`🔓 ${labelMes(mesAtivo)} aberto para edição. Quando terminar, feche de novo.`);
+}
+async function fecharMesDefinitivo(){
+  dados.fechado = true; dados.trancado = true; dados.fechadoEm = hojeISO();
+  await salvarDados(); try{ await backupAutomatico(true); }catch(e){}
+  fechTela = false; fechConfirmar = false; desenharFechamento(); renderTudo();
+  festa(`🔒 ${labelMes(mesAtivo)} fechado! Agora é ${labelMes(proximoMes(mesAtivo))}. 🎉`);
+}
+async function garantirProximoMes(){
+  const prox = proximoMes(mesAtivo); if (mesesDisponiveis.includes(prox)) return prox;
+  let d = await carregarDados(prox); if (!d){ d = estruturaBaseDeMes(dados); await window.storage.set(chaveMes(prox), JSON.stringify(d), false); }
+  mesesDisponiveis.push(prox); mesesDisponiveis.sort(); await salvarIndice(); popularSeletorMes(); return prox;
+}
+// 📅 vencimentos do mês num arquivo .ics (Google Agenda importa)
+async function baixarICS(chave){
+  const d = chave === mesAtivo ? dados : await carregarDados(chave); if (!d){ toast('Esse mês ainda não existe.'); return; }
+  const [ano, mes] = chave.split('-').map(Number), ultimo = new Date(ano, mes, 0).getDate(), ev = [], nome = plano.parceiro || 'Roberto';
+  const dt = dia => `${ano}${String(mes).padStart(2,'0')}${String(Math.min(Math.max(1, dia), ultimo)).padStart(2,'0')}`;
+  const esc2 = t => String(t).replace(/[,;\\]/g, m => '\\' + m).replace(/\n/g, '\\n');
+  const add = (id, dia, titulo, desc) => { if (!dia) return; const d0 = dt(dia), d1 = (() => { const x = new Date(ano, mes - 1, Math.min(Math.max(1, dia), ultimo) + 1); return `${x.getFullYear()}${String(x.getMonth()+1).padStart(2,'0')}${String(x.getDate()).padStart(2,'0')}`; })();
+    ev.push(['BEGIN:VEVENT', `UID:${chave}-${id}@financeiro-mirthes`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g,'').slice(0,15)}Z`, `DTSTART;VALUE=DATE:${d0}`, `DTEND;VALUE=DATE:${d1}`,
+      `SUMMARY:${esc2(titulo)}`, `DESCRIPTION:${esc2(desc || 'Controle Financeiro · Mirthes')}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${esc2(titulo)}`, 'TRIGGER:-PT15H', 'END:VALARM', 'END:VEVENT'].join('\r\n')); };
+  const doRob = d.despesas.filter(x => x.pessoa === nome && !x.pagoPor && (Number(x.valor)||0) > 0);
+  d.despesas.filter(x => (Number(x.valor)||0) > 0 && !x.pagoPor && x.pessoa !== nome).forEach(x => add(x.id, Number(x.dia), `💸 ${nomeBase(x.nome)} · ${fmtBRL(x.valor)}`));
+  Object.keys(d.cartoes).filter(c => (plano.cartoesPessoa||{})[c] !== nome).forEach(c => add('fat-' + c, Number(plano.vencCartao[c]), `💳 Fatura ${c}${totalFatura(c, d) ? ' · ' + fmtBRL(totalFatura(c, d)) : ''}`, 'Confira o valor no app do banco.'));
+  const fatsRob = Object.keys(d.cartoes).filter(c => (plano.cartoesPessoa||{})[c] === nome);
+  const diasRob = [...new Set(doRob.map(x => Number(x.dia) || 20).concat(fatsRob.map(c => Number(plano.vencCartao[c]) || 20)))];
+  diasRob.forEach(dia => { const its = doRob.filter(x => (Number(x.dia) || 20) === dia), fs = fatsRob.filter(c => (Number(plano.vencCartao[c]) || 20) === dia);
+    const tot = its.reduce((s,x)=>s+(Number(x.valor)||0),0) + fs.reduce((s,c)=>s+totalFatura(c, d),0);
+    add('rob-' + dia, dia, `💑 Passar para ${nome} · ${fmtBRL(tot)}`, its.map(x => `${nomeBase(x.nome)} ${fmtBRL(x.valor)}`).concat(fs.map(c => `Fatura ${c}`)).join(' + ')); });
+  if (!ev.length){ toast('Nenhum vencimento com dia neste mês.'); return; }
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Mirthes//Financeiro//PT', 'CALSCALE:GREGORIAN', ...ev, 'END:VCALENDAR'].join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' })); a.download = `vencimentos-${labelMes(chave).replace('/', '-').toLowerCase()}.ics`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast(`📅 ${ev.length} vencimento(s) de ${labelMes(chave)} baixados. Abra o arquivo (no celular) ou importe no Google Agenda (computador: ⚙ Configurações → Importar).`);
+  return true;
+}
+// 🛟 reserva de emergência no topo
+function blocoReserva(){
+  const c = plano.caixinhas.find(x => /reserva/i.test(x.nome)) || null, dis = dados.trancado ? 'disabled' : '';
+  const gastoMes = resumo().gastos, sugestao = Math.round(gastoMes * 6 / 100) * 100;
+  if (!c || !(Number(c.meta) > 0)){
+    return `<div class="card" style="padding:14px 18px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span style="font-size:26px">🛟</span>
+      <div style="flex:1;min-width:200px"><b>Reserva de emergência</b><div class="muted" style="font-size:12.5px">Qual a meta? O ideal é ter 6 meses dos seus gastos${sugestao ? ` (≈ ${fmtBRL(sugestao)})` : ''}.</div></div>
+      ${dis ? '' : `<input id="resMeta" class="fc-in" inputmode="decimal" placeholder="meta" value="${sugestao ? fmtNum(sugestao) : ''}" style="width:130px"><button class="btn sm primary" data-act="resmeta">Definir</button>`}</div>`;
+  }
+  const i = infoMeta(c), faltaM = Math.max(0, i.meta - i.saldo);
+  const frase = i.pct >= 100 ? '🏆 Reserva completa! Você está protegida.' : i.pct >= 50 ? '💪 Mais da metade guardada!' : i.pct > 0 ? '🌱 Cada real guardado é tranquilidade.' : '🏁 Comece com qualquer valor: o importante é o hábito.';
+  return `<div class="card" style="padding:16px 18px">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap"><b>🛟 Reserva de emergência</b><span><b style="font-size:20px">${fmtBRL(i.saldo)}</b> <span class="muted">de ${fmtBRL(i.meta)}</span></span></div>
+    ${barraProgresso('reserva', i.saldo, i.meta, '#2a9d8f')}
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12.5px" class="muted"><span>${frase}</span><span>${faltaM > 0 ? `faltam ${fmtBRL(faltaM)}` : ''}${i.noMes > 0 ? ` · +${fmtBRL(i.noMes)} este mês` : ''}</span></div></div>`;
+}
+// 📊 resumo do ano
+let anoSel = null;
+async function renderAno(){
+  const el = $('anoBody'); if (!el) return;
+  const anos = [...new Set(mesesDisponiveis.map(m => m.slice(0,4)))].sort(); anoSel = anoSel || mesAtivo.slice(0,4);
+  const nome = plano.parceiro || 'Roberto', linhas = [];
+  for (const ch of mesesDisponiveis.filter(m => m.startsWith(anoSel))){
+    const d = ch === mesAtivo ? dados : await carregarDados(ch); if (!d) continue;
+    const r = resumo(d, ch), ct = carroTotais(d);
+    const rob = d.despesas.filter(x => x.pessoa === nome && x.pago).reduce((s,x)=>s+(Number(x.valor)||0),0) + Object.keys(d.cartoes).filter(c => (plano.cartoesPessoa||{})[c] === nome && faturaQuitada(c, d)).reduce((s,c)=>s+totalFatura(c, d),0);
+    const rec = Object.values(d.recebTerc||{}).flat().reduce((s,x)=>s+(Number(x.valor)||0),0);
+    linhas.push({ ch, gastos: r.gastos, entradas: r.salario + (d.entradas||[]).filter(e => e.recebido).reduce((s,e)=>s+(Number(e.valor)||0),0), carro: ct.total, rob, rec, guardado: r.caixinhas, fechado: !!d.fechado });
+  }
+  const T = k => linhas.reduce((s,x)=>s+(x[k]||0),0), max = Math.max(1, ...linhas.map(x => x.gastos)), caro = linhas.slice().sort((a,b) => b.gastos - a.gastos)[0];
+  const tile = (ic, t, v, cor) => `<div style="padding:14px;border-radius:14px;background:var(--surface-2);border-left:4px solid ${cor}"><div class="muted" style="font-size:12.5px">${ic} ${t}</div><div style="font-size:22px;font-weight:800">${fmtBRL(v)}</div></div>`;
+  el.innerHTML = `<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><h3 class="card-title" style="margin:0">📊 Meu ano de ${anoSel}</h3>
+      <div class="chips" style="margin:0">${anos.map(a => `<button class="chip-btn ${a === anoSel ? 'on' : ''}" data-act="anosel" data-v="${a}">${a}</button>`).join('')}</div></div>
+    ${linhas.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:14px">
+      ${tile('🛍', 'Gastei no ano', T('gastos'), '#c0392b')}${tile('💑', `Passei para ${esc(nome)}`, T('rob'), '#8a5a9c')}${tile('🚗', 'Carro custou', T('carro'), '#111')}${tile('👥', 'Os outros me devolveram', T('rec'), '#2a9d8f')}${tile('🛟', 'Guardei', T('guardado'), '#2a9d8f')}</div>
+      ${caro ? `<div class="muted" style="margin-top:10px;font-size:13px">📈 Mês que mais gastei: <b style="color:var(--text)">${labelMes(caro.ch)}</b> (${fmtBRL(caro.gastos)}) · média por mês ${fmtBRL(T('gastos') / linhas.length)}</div>` : ''}
+      <div style="margin-top:14px">${linhas.map(x => `<div style="display:grid;grid-template-columns:110px 1fr 110px;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px">
+        <span>${x.fechado ? '🔒 ' : ''}${labelMes(x.ch).split('/')[0]}</span><div style="height:10px;border-radius:6px;background:var(--surface-2)"><i style="display:block;height:100%;width:${x.gastos / max * 100}%;border-radius:6px;background:linear-gradient(90deg,#8a5a9c,#c0392b)"></i></div><b style="text-align:right">${fmtBRL(x.gastos)}</b></div>`).join('')}</div>`
+    : '<div class="muted" style="margin-top:10px">Nenhum mês lançado neste ano.</div>'}</div>`;
+}
+
 function aplicarModo(){ document.body.classList.toggle('modo-simples', plano.modo !== 'completo'); }
 
 // =====================================================================
@@ -2558,7 +2743,7 @@ async function desenharGrafico6(){
   if (L.length < 2){ box.innerHTML = '<div class="footnote" style="margin:0">O gráfico aparece quando houver pelo menos 2 meses lançados. Este é o primeiro, e no mês que vem você já vê a comparação.</div>'; return; }
   box.innerHTML = `<div class="footnote" style="margin:0 0 8px;font-size:13.5px">${frase6(L)}</div>${legenda6()}<div style="position:relative" id="g6wrap">${svgGrafico(L, true)}<div class="tip6" id="tip6" hidden></div></div>
     <details class="mini"><summary>ver tabela</summary><div style="overflow-x:auto">${tabela6(L)}</div></details>`;
-  const wrap = $('g6wrap'), tip = $('tip6');
+  const wrap = $('g6wrap'), tip = $('tip6'); if (!wrap || !tip) return;
   const mostrar = e => {
     const r = e.target.closest('.hit6'); if (!r){ tip.hidden = true; return; }
     const m = L[+r.dataset.i];
@@ -3436,6 +3621,7 @@ const acharConta = id => dados.despesas.find(x => x.id === id);
 
 document.querySelector('main').addEventListener('change', async e => {
   const t = e.target, ds = t.dataset;
+  if (ds.fck !== undefined){ dados.fechCheck = { ...(dados.fechCheck||{}), [ds.fck]: t.checked }; await salvarDados(); return desenharFechamento(); }
   if (t.id === 'pnTipo'){ pesForm.tipo = t.value; const b2 = $('pnParc'); if (b2) b2.style.display = t.value === 'parcelado' ? 'flex' : 'none'; return; }
   if (t.id === 'pnNome' && /\bcarro\b/i.test(t.value) && $('pnCarro')) $('pnCarro').checked = true;
   if (t.id === 'pesNome'){ const novo = t.value.trim(); if (!novo) return; const velho = plano.parceiro || 'Roberto'; plano.parceiro = novo; await salvarPlano();
@@ -3552,7 +3738,22 @@ document.querySelector('main').addEventListener('click', async e => {
   const b = e.target.closest('button[data-act]'); if (!b) return;
   const act = b.dataset.act, c = b.dataset.c, id = b.dataset.id;
   switch (act){
-    case 'goto': ativarTab(b.dataset.tab); window.scrollTo(0,0); break;
+    case 'goto': if (fechTela){ fechTela = false; desenharFechamento(); } ativarTab(b.dataset.tab); window.scrollTo(0,0); break;
+    case 'fechar': abrirTelaFechamento(); break;
+    case 'fecharx': fechTela = false; desenharFechamento(); break;
+    case 'fecharpergunta': fechConfirmar = true; desenharFechamento(); break;
+    case 'fecharnao': fechConfirmar = false; desenharFechamento(); break;
+    case 'fecharok': await fecharMesDefinitivo(); break;
+    case 'reabrir': await reabrirMesFechado(); break;
+    case 'abrirprox': { const pr = await garantirProximoMes(); toast(`📅 ${labelMes(pr)} aberto, com as contas fixas e parcelas.`); desenharFechamento(); break; }
+    case 'irprox': { const pr = proximoMes(mesAtivo); await salvarDados(); await abrirMes(pr); if ($('selMes')) $('selMes').value = pr; window.scrollTo(0,0); break; }
+    case 'ics': await baixarICS(mesAtivo); break;
+    case 'icsprox': { const pr = await garantirProximoMes(); if (await baixarICS(pr)){ dados.fechCheck = { ...(dados.fechCheck||{}), agenda: true }; await salvarDados(); } desenharFechamento(); break; }
+    case 'fbackup': { await salvarDados(); if (await backupAutomatico()){ dados.fechCheck = { ...(dados.fechCheck||{}), backup: true }; await salvarDados(); } desenharFechamento(); break; }
+    case 'resmeta': { const v = parseValorBR($('resMeta')?.value || ''); if (!(v > 0)){ toast('Coloque a meta.'); return; }
+      let c = plano.caixinhas.find(x => /reserva/i.test(x.nome)); if (!c){ c = { id: uid(), nome:'Reserva de emergência', emoji:'🛟', meta:0, prazo:'', movs:[] }; plano.caixinhas.push(c); }
+      c.meta = v; await salvarPlano(); renderTudo(); toast(`🛟 Meta da reserva: ${fmtBRL(v)}.`); break; }
+    case 'anosel': anoSel = b.dataset.v; renderAno(); break;
     case 'modo': plano.modo = b.dataset.v; await salvarPlano(); aplicarModo(); ativarTab('simples'); window.scrollTo(0,0); break;
     case 'sadd': await adicionarContaSimples(); break;
     case 'eadd': await adicionarEntrada(); break;
@@ -3590,6 +3791,7 @@ document.querySelector('main').addEventListener('click', async e => {
       const contas = Object.keys(dados.saldos).sort((a,b) => (Number(dados.saldos[b])||0) - (Number(dados.saldos[a])||0)), conta = contas[0];
       if (!conta || v > (Number(dados.saldos[conta])||0) + 0.005){ toast('Esse valor é maior que o saldo da conta.'); return; }
       if (!confirm(`Guardar ${fmtBRL(v)} em ${c.emoji||'🎯'} ${c.nome}?\n\nO saldo de ${conta} no app passa de ${fmtBRL(dados.saldos[conta])} para ${fmtBRL(dados.saldos[conta] - v)}.`)) return;
+      if (/reserva/i.test(c.nome) && Number(c.meta) > 0){ barraAnimar['reserva'] = Math.min(100, saldoCaixinha(c) / c.meta * 100); setTimeout(() => festa(`🛟 +${fmtBRL(v)} na reserva!`), 100); }
       c.movs.push({ id: uid(), data: dataMov(), tipo:'in', valor: v, daSobra: true });
       dados.saldos[conta] = Math.round(((Number(dados.saldos[conta])||0) - v) * 100) / 100;
       await salvarPlano(); mudou();
@@ -3669,6 +3871,9 @@ document.querySelector('main').addEventListener('click', async e => {
     case 'pespainel': pesPainel = pesPainel === b.dataset.v ? '' : b.dataset.v; renderPessoa(); if (pesPainel === 'nova') setTimeout(() => $('pnNome')?.focus(), 30); break;
     case 'pesmontar': await montarAbaPessoa(); break;
     case 'outropagaP': outroEditId = 'P' + id; renderTudo(); setTimeout(() => { $('outroNomeP')?.focus(); $('outroNomeP')?.select(); }, 30); break;
+    case 'divabreP': outroEditId = 'D' + id; renderTudo(); setTimeout(() => { $('divNomeP')?.focus(); $('divNomeP')?.select(); }, 30); break;
+    case 'divsalvaP': { const n = ($('divNomeP')?.value || '').trim(); if (!n){ toast('Escreva com quem divide.'); return; } await dividirConta(id, n); break; }
+    case 'divtira': await desdividirConta(id); break;
     case 'outrosalvaP': { const n = ($('outroNomeP')?.value || '').trim(); if (!n){ toast('Escreva quem paga.'); return; } await definirQuemPaga(id, n); break; }
     case 'vinccard': { plano.cartoesPessoa = plano.cartoesPessoa || {}; plano.cartoesPessoa[c] = plano.parceiro || 'Roberto'; await salvarPlano(); renderTudo(); toast(`💳 Fatura ${c} na aba do ${plano.parceiro || 'Roberto'}.`); break; }
     case 'desvinccard': { if (plano.cartoesPessoa) delete plano.cartoesPessoa[c]; await salvarPlano(); renderTudo(); break; }
@@ -3926,6 +4131,7 @@ $('pdfAntInput').addEventListener('change', e => { const f = e.target.files[0]; 
 // ---------- Abas, cadeado, render geral ----------
 function ativarTab(tab){
   document.body.dataset.aba = tab;
+  if (tab === 'ano') setTimeout(renderAno, 0);
   document.body.classList.toggle('fora-simples', tab !== 'simples');
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('section.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + tab));
@@ -3933,12 +4139,14 @@ function ativarTab(tab){
 function aplicarTrancamento(){
   const btn = $('btnTrancar');
   btn.classList.toggle('locked', !!dados.trancado);
-  btn.textContent = dados.trancado ? '🔒 Trancado' : '🔓';
+  if (dados.fechado) btn.title = 'Mês fechado — clique para editar (pede confirmação)';
+  btn.textContent = dados.fechado ? '🔒 Fechado' : dados.trancado ? '🔒 Trancado' : '🔓';
   btn.title = dados.trancado ? 'Mês trancado — clique para destrancar' : 'Trancar o mês para não alterar sem querer';
 }
 function renderTudo(){
   popularSeletorMes();
   aplicarModo(); renderSimples(); renderInicio(); renderLancar(); renderFaturas(); renderCarro(); renderMetas(); renderGuardado(); renderPessoa();
+  if (fechTela) desenharFechamento();
   aplicarTrancamento();
 }
 
@@ -4120,7 +4328,7 @@ async function init(){
   $('btnNovoMes').addEventListener('click', criarNovoMes);
   $('btnSalvarAgora').addEventListener('click', salvarAgora);
   $('btnPdf').addEventListener('click', gerarResumoPDF);
-  $('btnTrancar').addEventListener('click', async () => { dados.trancado = !dados.trancado; await salvarDados(); renderTudo(); });
+  $('btnTrancar').addEventListener('click', async () => { if (dados.fechado){ await reabrirMesFechado(); return; } dados.trancado = !dados.trancado; await salvarDados(); renderTudo(); });
   window.addEventListener('beforeunload', () => { if (window.__restaurando) return; try{ salvarDados(); }catch(e){} });
   renderTudo();
   ativarTab('simples');
